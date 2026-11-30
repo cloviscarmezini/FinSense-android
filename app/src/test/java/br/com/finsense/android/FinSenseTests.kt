@@ -979,4 +979,63 @@ class FinSenseTests {
         assertEquals("Supermercado Zona Sul", parsed.merchant)
         assertTrue(parsed.cardHint?.contains("8842") == true)
     }
+
+    @Test
+    fun testBackendApiClientGzipPushPullAndFlexibleJsonParsing() = runBlocking {
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        try {
+            server.createContext("/api/v1/sync/push-pull") { exchange ->
+                val json = """{"latest_revision":42,"applied_mutation_ids":[],"server_changes":[]}"""
+                val gz = BackendApiClient.gzipCompress(json.toByteArray(Charsets.UTF_8))
+                exchange.responseHeaders.add("Content-Type", "application/json")
+                exchange.responseHeaders.add("Content-Encoding", "gzip")
+                exchange.sendResponseHeaders(200, gz.size.toLong())
+                exchange.responseBody.use { it.write(gz) }
+            }
+            server.start()
+
+            val client = BackendApiClient(storage)
+            val req = SyncPushPullRequest(
+                clientId = "test-client",
+                sinceRevision = 0L,
+                mutations = emptyList()
+            )
+            val res = client.pushPull(
+                baseURL = "http://127.0.0.1:${server.address.port}/api/v1",
+                requestPayload = req,
+                token = "dummy"
+            )
+            assertEquals(42L, res.latestRevision)
+
+            // Double-encoded JSON string
+            val doubleEncoded = "\"{\\\"latest_revision\\\":7}\""
+            assertEquals(7L, BackendApiClient.parseJsonObject(doubleEncoded, "test").optLong("latest_revision"))
+
+            // Plain string throws BackendApiException instead of raw JSONException
+            val ex = assertThrows(BackendApiException::class.java) {
+                BackendApiClient.parseJsonObject("\"not-a-json-object\"", "test")
+            }
+            assertTrue(ex.message.contains("Resposta inválida do servidor"))
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun testSyncMutationDecodesStringifiedPayload() {
+        val raw = JSONObject(
+            """
+            {
+              "mutation_id": "${UUID.randomUUID()}",
+              "entity_name": "bank_accounts",
+              "entity_id": "${UUID.randomUUID()}",
+              "operation": "UPSERT",
+              "data": "{\"name\":\"Conta Stringified\",\"initial_balance\":100.0}"
+            }
+            """.trimIndent()
+        )
+        val dto = SyncMutationDTO.fromJson(raw)
+        assertNotNull(dto.resolvedData)
+        assertEquals("Conta Stringified", dto.resolvedData?.optString("name"))
+    }
 }

@@ -11,7 +11,9 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
+import org.json.JSONTokener
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.SocketTimeoutException
@@ -150,7 +152,7 @@ class BackendApiClient(
                 ?: "Erro HTTP $code"
             throw BackendApiException(code, errMsg)
         }
-        return if (rawBody.isBlank()) JSONObject() else JSONObject(rawBody)
+        return parseJsonObject(rawBody, path)
     }
 
     suspend fun refreshTokens(baseURL: String, refreshToken: String): AuthResponseDTO {
@@ -180,7 +182,6 @@ class BackendApiClient(
             val builder = Request.Builder()
                 .url(url)
                 .header("Accept", "application/json")
-                .header("Accept-Encoding", "gzip, deflate")
                 .header("Cache-Control", "no-cache")
                 .apply {
                     applyDeviceHeaders(this)
@@ -206,7 +207,7 @@ class BackendApiClient(
             if (code !in 200..299) {
                 throw BackendApiException(code, "Falha ao verificar status: HTTP $code")
             }
-            val dto = CloudSyncStatusResponseDTO.fromJson(JSONObject(rawBody))
+            val dto = CloudSyncStatusResponseDTO.fromJson(parseJsonObject(rawBody, "sync/status"))
             return CloudSyncStatusCheckResult(status = dto, etag = responseETag, notModified = false)
         }
         throw BackendApiException(401, "Sessão expirada.")
@@ -237,7 +238,6 @@ class BackendApiClient(
                 .url(url)
                 .header("Content-Type", "application/json")
                 .header("Accept", "application/json")
-                .header("Accept-Encoding", "gzip, deflate")
                 .apply {
                     applyDeviceHeaders(this)
                     if (isGzipped) header("Content-Encoding", "gzip")
@@ -261,7 +261,7 @@ class BackendApiClient(
                     ?: "Erro HTTP $code na sincronização."
                 throw BackendApiException(code, msg)
             }
-            return SyncPushPullResponse.fromJson(JSONObject(rawBody))
+            return SyncPushPullResponse.fromJson(parseJsonObject(rawBody, "sync/push-pull"))
         }
         throw BackendApiException(401, "Sessão expirada.")
     }
@@ -280,6 +280,38 @@ class BackendApiClient(
     }
 
     companion object {
+        fun parseJsonObject(rawBody: String, context: String = "response"): JSONObject {
+            val trimmed = rawBody.trim()
+            if (trimmed.isEmpty()) return JSONObject()
+            return try {
+                when (val parsed = JSONTokener(trimmed).nextValue()) {
+                    is JSONObject -> parsed
+                    is String -> {
+                        val inner = parsed.trim()
+                        if (inner.startsWith("{")) {
+                            JSONObject(inner)
+                        } else {
+                            throw BackendApiException(
+                                502,
+                                "Resposta inválida do servidor ($context): esperado objeto JSON."
+                            )
+                        }
+                    }
+                    else -> throw BackendApiException(
+                        502,
+                        "Resposta inválida do servidor ($context): formato inesperado."
+                    )
+                }
+            } catch (ex: BackendApiException) {
+                throw ex
+            } catch (ex: JSONException) {
+                throw BackendApiException(
+                    502,
+                    "Resposta JSON inválida do servidor ($context): ${ex.message ?: "erro de parse"}"
+                )
+            }
+        }
+
         fun gzipCompress(input: ByteArray): ByteArray {
             val bos = ByteArrayOutputStream(input.size)
             GZIPOutputStream(bos).use { gzip -> gzip.write(input) }

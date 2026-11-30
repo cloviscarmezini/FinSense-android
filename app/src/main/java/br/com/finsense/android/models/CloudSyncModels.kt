@@ -117,13 +117,21 @@ data class SyncMutationDTO(
     }
 
     companion object {
+        private fun optJsonObjectFlexible(obj: JSONObject, key: String): JSONObject? {
+            obj.optJSONObject(key)?.let { return it }
+            val raw = obj.opt(key) as? String ?: return null
+            val trimmed = raw.trim()
+            if (!trimmed.startsWith("{")) return null
+            return runCatching { JSONObject(trimmed) }.getOrNull()
+        }
+
         fun fromJson(obj: JSONObject): SyncMutationDTO {
             val ts = obj.optStringDual("timestamp", "timestamp")
                 ?: obj.optStringDual("updatedAt", "updated_at")
                 ?: formatIsoUtc(System.currentTimeMillis())
             val upd = obj.optStringDual("updatedAt", "updated_at") ?: ts
-            val rawData = obj.optJSONObject("data")
-            val rawPayload = obj.optJSONObject("payload")
+            val rawData = optJsonObjectFlexible(obj, "data")
+            val rawPayload = optJsonObjectFlexible(obj, "payload")
             return SyncMutationDTO(
                 mutationId = obj.optUuidDual("mutationId", "mutation_id") ?: UUID.randomUUID(),
                 entityName = obj.optStringDual("entityName", "entity_name") ?: "",
