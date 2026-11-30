@@ -1,0 +1,21 @@
+# Gradle & Build
+.gradle/
+build/
+app/build/
+*/build/
+captures/
+.navigation/
+
+# Local & Android Studio
+local.properties
+*.iml
+.idea/
+.DS_Store
+*.keystore
+*.jks
+
+# Profiling & Crashes
+*.hprof
+*.apk
+*.aab
+*.ap_

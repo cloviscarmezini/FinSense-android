@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">FinSense</string>
+    <string name="wallet_listener_label">FinSense • Captura Google Wallet</string>
+</resources>
