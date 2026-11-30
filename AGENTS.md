@@ -71,6 +71,7 @@ FinSense-android (Mobile App)
 │       └── test/java/br/com/finsense/android/
 │           └── FinSenseTests.kt             # Suíte automatizada de 23 testes unitários (paridade iOS + parser)
 ├── gradle/libs.versions.toml                # Catálogo centralizado de dependências Android/Kotlin
+├── scripts/distribute.sh                    # Automação de build Release e assinatura APK em dist/
 └── build.gradle.kts
 ```
 
