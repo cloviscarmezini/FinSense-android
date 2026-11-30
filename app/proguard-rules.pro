@@ -4,3 +4,4 @@
 }
 -dontwarn org.bouncycastle.**
 -dontwarn org.apache.commons.logging.**
+-dontwarn com.gemalto.jp2.JP2Decoder
