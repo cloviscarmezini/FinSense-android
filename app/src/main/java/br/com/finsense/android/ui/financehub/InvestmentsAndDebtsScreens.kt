@@ -110,7 +110,18 @@ fun InvestmentsManagerScreen(
                                 }
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(inv.name, color = LiquidColors.textPrimary, fontWeight = FontWeight.Bold, fontSize = 14.5.sp)
-                                    Text(inv.groupName.ifBlank { "Carteira" }, color = LiquidColors.textSecondary, fontSize = 11.5.sp)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Text(inv.groupName.ifBlank { "Carteira" }, color = LiquidColors.textSecondary, fontSize = 11.5.sp)
+                                        if (inv.showInConsolidated) {
+                                            Box(Modifier.clip(CircleShape).background(LiquidColors.emerald.copy(alpha = 0.16f)).padding(horizontal = 6.dp, vertical = 2.dp)) {
+                                                Text("Consolidado", color = LiquidColors.emerald, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
+                                            }
+                                        } else if (inv.countsInProjectedCalculations) {
+                                            Box(Modifier.clip(CircleShape).background(LiquidColors.primaryBlue.copy(alpha = 0.16f)).padding(horizontal = 6.dp, vertical = 2.dp)) {
+                                                Text("Nos cálculos", color = LiquidColors.primaryBlue, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
+                                            }
+                                        }
+                                    }
                                 }
                                 Text(AppFormatters.currency(inv.balance), color = LiquidColors.emerald, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, fontSize = 15.sp)
                             }
@@ -148,6 +159,8 @@ private fun InvestmentEditorSheet(store: FinancialDataStore, onDismiss: () -> Un
     var groupName by remember { mutableStateOf("Renda Fixa") }
     var balanceText by remember { mutableStateOf("") }
     var accountId by remember { mutableStateOf(accounts.firstOrNull()?.id) }
+    var showInConsolidated by remember { mutableStateOf(true) }
+    var includeInCalculations by remember { mutableStateOf(true) }
 
     val parsedBalance = AppFormatters.parseCurrencyInput(balanceText)
     val canSave = name.trim().isNotEmpty() && accountId != null
@@ -161,7 +174,14 @@ private fun InvestmentEditorSheet(store: FinancialDataStore, onDismiss: () -> Un
                     enabled = canSave,
                     onClick = {
                         accountId?.let { accId ->
-                            store.createInvestment(name = name.trim(), groupName = groupName.trim(), investmentAccountId = accId, balance = parsedBalance)
+                            store.createInvestment(
+                                name = name.trim(),
+                                groupName = groupName.trim(),
+                                investmentAccountId = accId,
+                                balance = parsedBalance,
+                                showInConsolidated = showInConsolidated,
+                                includeInCalculations = includeInCalculations
+                            )
                         }
                         onDismiss()
                     }
@@ -190,6 +210,26 @@ private fun InvestmentEditorSheet(store: FinancialDataStore, onDismiss: () -> Un
                 options = accounts.map { it.id to it.name },
                 onSelect = { accountId = it }
             )
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("Exibir no consolidado", color = LiquidColors.textPrimary, fontSize = 13.5.sp)
+                Switch(
+                    checked = showInConsolidated,
+                    onCheckedChange = { checked ->
+                        showInConsolidated = checked
+                        if (checked) includeInCalculations = true
+                    }
+                )
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("Contabilizar nos cálculos", color = LiquidColors.textPrimary, fontSize = 13.5.sp)
+                Switch(
+                    checked = includeInCalculations,
+                    onCheckedChange = { checked ->
+                        includeInCalculations = checked
+                        if (!checked) showInConsolidated = false
+                    }
+                )
+            }
         }
     }
 }
@@ -326,15 +366,17 @@ private fun InvestmentDetailScreen(
                 item {
                     LiquidGlassCard(cornerRadius = 18.dp, padding = 14.dp) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(inv.name, color = LiquidColors.textPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                                    Text("${inv.groupName} • Conta: ${store.account(inv.investmentAccountId)?.name ?: "Padrão"}", color = LiquidColors.textSecondary, fontSize = 12.sp)
-                                }
-                                Column(horizontalAlignment = Alignment.End) {
-                                    Text("Consolidado", color = LiquidColors.textSecondary, fontSize = 10.sp)
-                                    Switch(checked = inv.showInConsolidated, onCheckedChange = { store.toggleInvestmentConsolidated(inv.id) })
-                                }
+                            Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(inv.name, color = LiquidColors.textPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                                Text("${inv.groupName} • Conta: ${store.account(inv.investmentAccountId)?.name ?: "Padrão"}", color = LiquidColors.textSecondary, fontSize = 12.sp)
+                            }
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Text("Exibir no consolidado", color = LiquidColors.textSecondary, fontSize = 12.sp)
+                                Switch(checked = inv.showInConsolidated, onCheckedChange = { store.toggleInvestmentConsolidated(inv.id) })
+                            }
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Text("Contabilizar nos cálculos", color = LiquidColors.textSecondary, fontSize = 12.sp)
+                                Switch(checked = inv.countsInProjectedCalculations, onCheckedChange = { store.toggleInvestmentIncludedInCalculations(inv.id) })
                             }
                             Text(AppFormatters.currency(inv.balance), color = LiquidColors.emerald, fontSize = 20.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {

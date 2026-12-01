@@ -27,6 +27,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import br.com.finsense.android.designsystem.*
+import br.com.finsense.android.models.FinancialProfile
 import br.com.finsense.android.models.SyncStatus
 import br.com.finsense.android.services.*
 import br.com.finsense.android.ui.financehub.HubSubTopBar
@@ -36,7 +37,7 @@ import kotlinx.coroutines.launch
 import java.util.UUID
 
 private enum class SettingsSubDestination {
-    MAIN, CLOUD_SYNC, WALLET_PAY
+    MAIN, CLOUD_SYNC, WALLET_PAY, PROFILES
 }
 
 @Composable
@@ -66,6 +67,10 @@ fun SettingsScreen(
         SettingsSubDestination.WALLET_PAY -> WalletPaySetupScreen(
             store = store,
             coordinator = walletCoordinator,
+            onBack = { subDest = SettingsSubDestination.MAIN }
+        )
+        SettingsSubDestination.PROFILES -> ProfilesManagerScreen(
+            store = store,
             onBack = { subDest = SettingsSubDestination.MAIN }
         )
         SettingsSubDestination.MAIN -> {
@@ -161,6 +166,32 @@ fun SettingsScreen(
                                     }
                                     Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = LiquidColors.textSecondary)
                                 }
+                            }
+                        }
+                    }
+
+                    // Perfis Financeiros (Workspaces)
+                    item {
+                        val profiles by store.profiles.collectAsState()
+                        val activeProfileId by store.activeProfileId.collectAsState()
+                        val activeProf = remember(profiles, activeProfileId) { store.activeProfile }
+                        LiquidGlassCard(
+                            cornerRadius = 18.dp,
+                            padding = 14.dp,
+                            modifier = Modifier.fillMaxWidth().clickable { subDest = SettingsSubDestination.PROFILES }
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Box(
+                                    Modifier.size(38.dp).clip(CircleShape).background(colorFromHex(activeProf?.accentColorHex ?: "#3B82F6").copy(alpha = 0.18f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(Icons.Rounded.Groups, contentDescription = null, tint = colorFromHex(activeProf?.accentColorHex ?: "#3B82F6"))
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Perfis Financeiros", color = LiquidColors.textPrimary, fontWeight = FontWeight.Bold, fontSize = 14.5.sp)
+                                    Text("${store.selectableProfiles.size} workspaces • Ativo: ${activeProf?.name ?: "Casa"}", color = LiquidColors.textSecondary, fontSize = 12.sp)
+                                }
+                                Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = LiquidColors.textSecondary)
                             }
                         }
                     }
@@ -723,4 +754,135 @@ private fun ResetFromScratchDialog(
         },
         dismissButton = { TextButton(enabled = !isResetting, onClick = onDismiss) { Text("Cancelar") } }
     )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ProfilesManagerScreen(
+    store: FinancialDataStore,
+    onBack: () -> Unit
+) {
+    val profiles by store.profiles.collectAsState()
+    val activeProfileId by store.activeProfileId.collectAsState()
+    var showCreateDialog by remember { mutableStateOf(false) }
+    var newName by remember { mutableStateOf("") }
+    var newAccentHex by remember { mutableStateOf("#8B5CF6") }
+
+    val selectable = remember(profiles) { store.selectableProfiles }
+    val archived = remember(profiles) { profiles.filter { it.isArchived } }
+
+    Column(modifier = Modifier.fillMaxSize().background(LiquidColors.background(true))) {
+        HubSubTopBar(
+            title = "Perfis Financeiros",
+            onBack = onBack,
+            trailingIcon = Icons.Rounded.Add,
+            onTrailingClick = { showCreateDialog = true }
+        )
+
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            items(selectable, key = { it.id }) { profile ->
+                val isActive = profile.id == activeProfileId
+                val pColor = colorFromHex(profile.accentColorHex)
+                LiquidGlassCard(cornerRadius = 18.dp, padding = 14.dp) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Box(
+                            modifier = Modifier.size(40.dp).clip(CircleShape).background(pColor.copy(alpha = 0.2f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(SymbolIconMapper.resolve(profile.icon), contentDescription = null, tint = pColor)
+                        }
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(profile.name, color = LiquidColors.textPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                                if (profile.isMain) {
+                                    Text("GLOBAL", color = LiquidColors.primaryBlue, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
+                                }
+                                if (isActive) {
+                                    Text("ATIVO", color = LiquidColors.emerald, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                            if (!profile.isMain) {
+                                val wallet = store.internalWalletAccount(profile.id)
+                                val bal = wallet?.let { store.currentBalance(it.id) } ?: 0.0
+                                Text("Carteira: ${AppFormatters.currency(bal)}", color = LiquidColors.textSecondary, fontSize = 12.sp)
+                            } else {
+                                Text("Ledger principal e patrimônio consolidado", color = LiquidColors.textSecondary, fontSize = 12.sp)
+                            }
+                        }
+                        if (!isActive) {
+                            OutlinedButton(onClick = { store.switchActiveProfile(profile.id) }) {
+                                Text("Ativar", fontSize = 12.sp)
+                            }
+                        }
+                        if (!profile.isMain) {
+                            IconButton(onClick = { store.archiveProfile(profile.id) }) {
+                                Icon(Icons.Rounded.Archive, contentDescription = "Arquivar", tint = LiquidColors.textSecondary)
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (archived.isNotEmpty()) {
+                item {
+                    Text("Arquivados", color = LiquidColors.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 8.dp))
+                }
+                items(archived, key = { it.id }) { profile ->
+                    LiquidGlassCard(cornerRadius = 16.dp, padding = 12.dp) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(profile.name, color = LiquidColors.textSecondary, modifier = Modifier.weight(1f))
+                            TextButton(onClick = { store.unarchiveProfile(profile.id) }) { Text("Restaurar") }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showCreateDialog) {
+        val colorChoices = listOf("#8B5CF6", "#10B981", "#F59E0B", "#EC4899", "#06B6D4")
+        AlertDialog(
+            onDismissRequest = { showCreateDialog = false },
+            containerColor = Color(0xFF161B26),
+            title = { Text("Novo Perfil Financeiro", color = LiquidColors.textPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = newName,
+                        onValueChange = { newName = it },
+                        label = { Text("Nome (ex: Clovis, Brenda)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = OutlinedTextFieldDefaults.colors(focusedTextColor = LiquidColors.textPrimary, unfocusedTextColor = LiquidColors.textPrimary)
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        colorChoices.forEach { hex ->
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .background(colorFromHex(hex))
+                                    .clickable { newAccentHex = hex }
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = newName.trim().isNotEmpty(),
+                    onClick = {
+                        store.createSecondaryProfile(name = newName.trim(), accentColorHex = newAccentHex)
+                        newName = ""
+                        showCreateDialog = false
+                    }
+                ) { Text("Criar", color = LiquidColors.emerald, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = { TextButton(onClick = { showCreateDialog = false }) { Text("Cancelar") } }
+        )
+    }
 }

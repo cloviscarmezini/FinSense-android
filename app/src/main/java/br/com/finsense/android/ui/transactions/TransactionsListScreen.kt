@@ -82,8 +82,11 @@ fun TransactionsListScreen(
     isCurrentlyVisible: Boolean = true
 ) {
     val selectedMonth by store.selectedMonth.collectAsState()
+    val profiles by store.profiles.collectAsState()
+    val activeProfileId by store.activeProfileId.collectAsState()
     val transactions by store.transactions.collectAsState()
-    val accounts by store.accounts.collectAsState()
+    val allAccounts by store.accounts.collectAsState()
+    val accounts = remember(allAccounts, profiles, activeProfileId) { store.activeAccounts }
     val cards by store.creditCards.collectAsState()
     val invoices by store.creditCardInvoices.collectAsState()
     val categories by store.categories.collectAsState()

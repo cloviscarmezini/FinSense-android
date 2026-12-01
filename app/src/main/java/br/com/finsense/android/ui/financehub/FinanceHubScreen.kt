@@ -21,10 +21,12 @@ import br.com.finsense.android.designsystem.*
 import br.com.finsense.android.models.CreditContractKind
 import br.com.finsense.android.services.*
 import br.com.finsense.android.ui.navigation.LiquidTopBar
+import br.com.finsense.android.ui.settings.ProfilesManagerScreen
 import java.util.UUID
 
 sealed class FinanceHubDestination {
     data object Hub : FinanceHubDestination()
+    data object Profiles : FinanceHubDestination()
     data object Accounts : FinanceHubDestination()
     data class CreditCards(val initialCardId: UUID? = null) : FinanceHubDestination()
     data object Categories : FinanceHubDestination()
@@ -54,6 +56,10 @@ fun FinanceHubScreen(
     }
 
     when (val dest = currentDest) {
+        is FinanceHubDestination.Profiles -> ProfilesManagerScreen(
+            store = store,
+            onBack = { currentDest = FinanceHubDestination.Hub }
+        )
         is FinanceHubDestination.Accounts -> AccountsManagerScreen(
             store = store,
             onBack = { currentDest = FinanceHubDestination.Hub },
@@ -87,7 +93,10 @@ private fun FinanceHubRootContent(
     authService: AuthService,
     onNavigate: (FinanceHubDestination) -> Unit
 ) {
-    val accounts by store.accounts.collectAsState()
+    val profiles by store.profiles.collectAsState()
+    val activeProfileId by store.activeProfileId.collectAsState()
+    val allAccounts by store.accounts.collectAsState()
+    val accounts = remember(allAccounts, profiles, activeProfileId) { store.activeAccounts }
     val cards by store.creditCards.collectAsState()
     val categories by store.categories.collectAsState()
     val investments by store.investments.collectAsState()
@@ -96,7 +105,7 @@ private fun FinanceHubRootContent(
     val quotas by store.categoryQuotas.collectAsState()
     val transactions by store.transactions.collectAsState()
 
-    val totalAccBal = remember(accounts, transactions) { store.totalCurrentBalance }
+    val totalAccBal = remember(accounts, transactions, activeProfileId) { store.totalCurrentBalance }
     val cardsAvailLimit = remember(cards, transactions) { store.totalCreditCardsAvailableLimit }
     val totalInv = remember(investments) { store.totalInvestedAmount }
     val unpaidDebts = debts.count { !it.isPaid }
@@ -119,6 +128,16 @@ private fun FinanceHubRootContent(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             item {
+                val activeProf = store.activeProfile
+                HubNavigationCard(
+                    title = "Perfis Financeiros",
+                    subtitle = "${store.selectableProfiles.size} workspaces • Ativo: ${activeProf?.name ?: "Casa"}",
+                    icon = Icons.Rounded.Groups,
+                    colorHex = activeProf?.accentColorHex ?: "#3B82F6",
+                    onClick = { onNavigate(FinanceHubDestination.Profiles) }
+                )
+            }
+            item {
                 HubNavigationCard(
                     title = "Contas Bancárias",
                     subtitle = "${accounts.size} contas • Saldo: ${AppFormatters.currency(totalAccBal)}",
@@ -127,14 +146,16 @@ private fun FinanceHubRootContent(
                     onClick = { onNavigate(FinanceHubDestination.Accounts) }
                 )
             }
-            item {
-                HubNavigationCard(
-                    title = "Cartões de Crédito",
-                    subtitle = "${cards.size} cartão/cartões • Limite disp.: ${AppFormatters.currency(cardsAvailLimit)}",
-                    icon = Icons.Rounded.CreditCard,
-                    colorHex = "#6366F1",
-                    onClick = { onNavigate(FinanceHubDestination.CreditCards(null)) }
-                )
+            if (store.isActiveProfileMain) {
+                item {
+                    HubNavigationCard(
+                        title = "Cartões de Crédito",
+                        subtitle = "${cards.size} cartão/cartões • Limite disp.: ${AppFormatters.currency(cardsAvailLimit)}",
+                        icon = Icons.Rounded.CreditCard,
+                        colorHex = "#6366F1",
+                        onClick = { onNavigate(FinanceHubDestination.CreditCards(null)) }
+                    )
+                }
             }
             item {
                 HubNavigationCard(
@@ -145,41 +166,43 @@ private fun FinanceHubRootContent(
                     onClick = { onNavigate(FinanceHubDestination.Categories) }
                 )
             }
-            item {
-                HubNavigationCard(
-                    title = "Investimentos & Carteiras",
-                    subtitle = "${investments.size} ativos • Total: ${AppFormatters.currency(totalInv)}",
-                    icon = Icons.Rounded.TrendingUp,
-                    colorHex = "#10B981",
-                    onClick = { onNavigate(FinanceHubDestination.Investments) }
-                )
-            }
-            item {
-                HubNavigationCard(
-                    title = "Dívidas & Acordos",
-                    subtitle = "$unpaidDebts em aberto • Total: ${AppFormatters.currency(debtOpenAmt)}",
-                    icon = Icons.Rounded.GppMaybe,
-                    colorHex = "#EF4444",
-                    onClick = { onNavigate(FinanceHubDestination.Debts) }
-                )
-            }
-            item {
-                HubNavigationCard(
-                    title = "Empréstimos",
-                    subtitle = "$loanCount ativos • Consignado e Pessoal",
-                    icon = Icons.Rounded.Payments,
-                    colorHex = "#10B981",
-                    onClick = { onNavigate(FinanceHubDestination.Loans) }
-                )
-            }
-            item {
-                HubNavigationCard(
-                    title = "Financiamentos",
-                    subtitle = "$finCount ativos • Imóvel e Carro (SAC/PRICE)",
-                    icon = Icons.Rounded.Home,
-                    colorHex = "#F59E0B",
-                    onClick = { onNavigate(FinanceHubDestination.Financings) }
-                )
+            if (store.isActiveProfileMain) {
+                item {
+                    HubNavigationCard(
+                        title = "Investimentos & Carteiras",
+                        subtitle = "${investments.size} ativos • Total: ${AppFormatters.currency(totalInv)}",
+                        icon = Icons.Rounded.TrendingUp,
+                        colorHex = "#10B981",
+                        onClick = { onNavigate(FinanceHubDestination.Investments) }
+                    )
+                }
+                item {
+                    HubNavigationCard(
+                        title = "Dívidas & Acordos",
+                        subtitle = "$unpaidDebts em aberto • Total: ${AppFormatters.currency(debtOpenAmt)}",
+                        icon = Icons.Rounded.GppMaybe,
+                        colorHex = "#EF4444",
+                        onClick = { onNavigate(FinanceHubDestination.Debts) }
+                    )
+                }
+                item {
+                    HubNavigationCard(
+                        title = "Empréstimos",
+                        subtitle = "$loanCount ativos • Consignado e Pessoal",
+                        icon = Icons.Rounded.Payments,
+                        colorHex = "#10B981",
+                        onClick = { onNavigate(FinanceHubDestination.Loans) }
+                    )
+                }
+                item {
+                    HubNavigationCard(
+                        title = "Financiamentos",
+                        subtitle = "$finCount ativos • Imóvel e Carro (SAC/PRICE)",
+                        icon = Icons.Rounded.Home,
+                        colorHex = "#F59E0B",
+                        onClick = { onNavigate(FinanceHubDestination.Financings) }
+                    )
+                }
             }
             item {
                 HubNavigationCard(

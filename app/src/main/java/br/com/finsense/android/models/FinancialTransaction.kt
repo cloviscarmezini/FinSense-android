@@ -82,7 +82,8 @@ enum class TransactionOrigin(val rawValue: String) {
     QUOTA_ALLOCATION("quotaAllocation"),
     INTERNAL_TRANSFER("internalTransfer"),
     CREDIT_CARD_INVOICE_PAYMENT("creditCardInvoicePayment"),
-    REIMBURSEMENT_RECEIPT("reimbursementReceipt");
+    REIMBURSEMENT_RECEIPT("reimbursementReceipt"),
+    PROFILE_TRANSFER("profileTransfer");
 
     companion object {
         fun fromRaw(raw: String?): TransactionOrigin? =
@@ -136,6 +137,9 @@ data class FinancialTransaction(
     val linkedReimbursementTransactionId: UUID? = null,
     val currencyCode: String? = null,
     val exchangeRateToBRL: Double? = null,
+    val profileId: UUID? = null,
+    val targetProfileId: UUID? = null,
+    val linkedProfileTransactionId: UUID? = null,
     val createdAt: Long = System.currentTimeMillis()
 ) {
     val cleanAmount: Double get() = abs(amount)
@@ -250,6 +254,9 @@ data class FinancialTransaction(
             putIfNotNull("linkedReimbursementTransactionId", linkedReimbursementTransactionId?.toString())
             putIfNotNull("currencyCode", currencyCode)
             putIfNotNull("exchangeRateToBRL", exchangeRateToBRL)
+            putIfNotNull("profileId", profileId?.toString())
+            putIfNotNull("targetProfileId", targetProfileId?.toString())
+            putIfNotNull("linkedProfileTransactionId", linkedProfileTransactionId?.toString())
             put("createdAt", formatIsoUtc(createdAt))
         }
         return if (snakeCase) JsonUtils.toSnakeCaseJson(obj) as JSONObject else obj
@@ -311,6 +318,9 @@ data class FinancialTransaction(
                 linkedReimbursementTransactionId = obj.optUuidDual("linkedReimbursementTransactionId", "linked_reimbursement_transaction_id"),
                 currencyCode = obj.optStringDual("currencyCode", "currency_code"),
                 exchangeRateToBRL = obj.optDoubleDual("exchangeRateToBRL", "exchange_rate_to_brl"),
+                profileId = obj.optUuidDual("profileId", "profile_id"),
+                targetProfileId = obj.optUuidDual("targetProfileId", "target_profile_id"),
+                linkedProfileTransactionId = obj.optUuidDual("linkedProfileTransactionId", "linked_profile_transaction_id"),
                 createdAt = obj.optDateMillisDual("createdAt", "created_at") ?: System.currentTimeMillis()
             )
         }

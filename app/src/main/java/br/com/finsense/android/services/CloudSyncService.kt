@@ -346,6 +346,9 @@ class CloudSyncService(
 
     private fun enqueueAllLocalData(includeCreditCards: Boolean) {
         val targetStore = store ?: return
+        targetStore.profiles.value.forEach { profile ->
+            recordLocalMutation("financial_profiles", profile.id, SyncOperation.UPSERT, profile.toJson(false))
+        }
         targetStore.accounts.value.forEach { acc ->
             recordLocalMutation("bank_accounts", acc.id, SyncOperation.UPSERT, acc.toJson(false))
         }
@@ -389,6 +392,7 @@ class CloudSyncService(
         store: FinancialDataStore
     ) {
         val pendingIds = outboxQueue.map { it.entityId }.toSet()
+        val profiles = store.profiles.value.toMutableList()
         val accounts = store.accounts.value.toMutableList()
         val cards = store.creditCards.value.toMutableList()
         val invoices = store.creditCardInvoices.value.toMutableList()
@@ -408,6 +412,7 @@ class CloudSyncService(
                 continue
             }
             when (tomb.entityName) {
+                "financial_profiles" -> profiles.removeAll { it.id == tomb.entityId }
                 "bank_accounts" -> accounts.removeAll { it.id == tomb.entityId }
                 "credit_cards" -> cards.removeAll { it.id == tomb.entityId }
                 "credit_card_invoices" -> invoices.removeAll { it.id == tomb.entityId }
@@ -422,6 +427,9 @@ class CloudSyncService(
             }
         }
 
+        deltas.financialProfiles?.forEach { item ->
+            if (item.id !in pendingIds) upsertById(profiles, item) { it.id }
+        }
         deltas.bankAccounts?.forEach { item ->
             if (item.id !in pendingIds) upsertById(accounts, item) { it.id }
         }
@@ -457,6 +465,7 @@ class CloudSyncService(
         }
 
         store.applySyncedSnapshot(
+            profiles = profiles,
             accounts = accounts,
             creditCards = cards,
             creditCardInvoices = invoices,
@@ -472,6 +481,7 @@ class CloudSyncService(
     }
 
     private fun applyServerChanges(changes: List<SyncMutationDTO>, store: FinancialDataStore) {
+        val profiles = store.profiles.value.toMutableList()
         val accounts = store.accounts.value.toMutableList()
         val cards = store.creditCards.value.toMutableList()
         val invoices = store.creditCardInvoices.value.toMutableList()
@@ -492,6 +502,7 @@ class CloudSyncService(
             val isDelete = change.operation.equals("DELETE", ignoreCase = true)
             val data = change.resolvedData
             when (change.entityName) {
+                "financial_profiles" -> if (isDelete) profiles.removeAll { it.id == change.entityId } else data?.let { upsertById(profiles, FinancialProfile.fromJson(it)) { x -> x.id } }
                 "bank_accounts" -> if (isDelete) accounts.removeAll { it.id == change.entityId } else data?.let { upsertById(accounts, BankAccount.fromJson(it)) { x -> x.id } }
                 "credit_cards" -> if (isDelete) cards.removeAll { it.id == change.entityId } else data?.let { upsertById(cards, CreditCard.fromJson(it)) { x -> x.id } }
                 "credit_card_invoices" -> if (isDelete) invoices.removeAll { it.id == change.entityId } else data?.let { upsertById(invoices, CreditCardInvoice.fromJson(it)) { x -> x.id } }
@@ -507,6 +518,7 @@ class CloudSyncService(
         }
 
         store.applySyncedSnapshot(
+            profiles = profiles,
             accounts = accounts,
             creditCards = cards,
             creditCardInvoices = invoices,

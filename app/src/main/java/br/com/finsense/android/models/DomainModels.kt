@@ -51,6 +51,44 @@ object BrazilianBanksCatalog {
     fun preset(id: String?): BankPreset? = if (id == null) null else presets.firstOrNull { it.id == id }
 }
 
+data class FinancialProfile(
+    val id: UUID = UUID.randomUUID(),
+    val name: String,
+    val icon: String = "person.crop.circle.fill",
+    val accentColorHex: String = "#3B82F6",
+    val isMain: Boolean = false,
+    val internalAccountId: UUID? = null,
+    val isArchived: Boolean = false,
+    val createdAt: Long = System.currentTimeMillis()
+) {
+    fun toJson(snakeCase: Boolean = false): JSONObject {
+        val obj = JSONObject().apply {
+            put("id", id.toString())
+            put("name", name)
+            put("icon", icon)
+            put("accentColorHex", accentColorHex)
+            put("isMain", isMain)
+            putIfNotNull("internalAccountId", internalAccountId?.toString())
+            put("isArchived", isArchived)
+            put("createdAt", formatIsoUtc(createdAt))
+        }
+        return if (snakeCase) JsonUtils.toSnakeCaseJson(obj) as JSONObject else obj
+    }
+
+    companion object {
+        fun fromJson(obj: JSONObject): FinancialProfile = FinancialProfile(
+            id = obj.optUuidDual("id", "id") ?: UUID.randomUUID(),
+            name = obj.optStringDual("name", "name") ?: "Perfil",
+            icon = obj.optStringDual("icon", "icon") ?: "person.crop.circle.fill",
+            accentColorHex = obj.optStringDual("accentColorHex", "accent_color_hex") ?: "#3B82F6",
+            isMain = obj.optBoolDual("isMain", "is_main") ?: false,
+            internalAccountId = obj.optUuidDual("internalAccountId", "internal_account_id"),
+            isArchived = obj.optBoolDual("isArchived", "is_archived") ?: false,
+            createdAt = obj.optDateMillisDual("createdAt", "created_at") ?: System.currentTimeMillis()
+        )
+    }
+}
+
 data class BankAccount(
     val id: UUID = UUID.randomUUID(),
     val name: String,
@@ -62,6 +100,7 @@ data class BankAccount(
     val agency: String = "",
     val accountNumber: String = "",
     val currencyCode: String = "BRL",
+    val profileId: UUID? = null,
     val createdAt: Long = System.currentTimeMillis()
 ) {
     fun toJson(snakeCase: Boolean = false): JSONObject {
@@ -76,6 +115,7 @@ data class BankAccount(
             put("agency", agency)
             put("accountNumber", accountNumber)
             put("currencyCode", currencyCode)
+            putIfNotNull("profileId", profileId?.toString())
             put("createdAt", formatIsoUtc(createdAt))
         }
         return if (snakeCase) JsonUtils.toSnakeCaseJson(obj) as JSONObject else obj
@@ -93,6 +133,7 @@ data class BankAccount(
             agency = obj.optStringDual("agency", "agency") ?: "",
             accountNumber = obj.optStringDual("accountNumber", "account_number") ?: "",
             currencyCode = obj.optStringDual("currencyCode", "currency_code") ?: "BRL",
+            profileId = obj.optUuidDual("profileId", "profile_id"),
             createdAt = obj.optDateMillisDual("createdAt", "created_at") ?: System.currentTimeMillis()
         )
     }
@@ -226,6 +267,7 @@ data class InvestmentItem(
     val investmentAccountId: UUID,
     val balance: Double = 0.0,
     val showInConsolidated: Boolean = true,
+    val includeInCalculations: Boolean = true,
     val iconSymbol: String = "chart.line.uptrend.xyaxis",
     val colorHex: String = "#10B981",
     val notes: String = "",
@@ -233,6 +275,9 @@ data class InvestmentItem(
     val movements: List<InvestmentMovement> = emptyList(),
     val createdAt: Long = System.currentTimeMillis()
 ) {
+    val countsInProjectedCalculations: Boolean
+        get() = showInConsolidated || includeInCalculations
+
     fun toJson(snakeCase: Boolean = false): JSONObject {
         val obj = JSONObject().apply {
             put("id", id.toString())
@@ -241,6 +286,7 @@ data class InvestmentItem(
             put("investmentAccountId", investmentAccountId.toString())
             put("balance", balance)
             put("showInConsolidated", showInConsolidated)
+            put("includeInCalculations", includeInCalculations)
             put("iconSymbol", iconSymbol)
             put("colorHex", colorHex)
             put("notes", notes)
@@ -259,13 +305,16 @@ data class InvestmentItem(
                     movArr.optJSONObject(i)?.let { add(InvestmentMovement.fromJson(it)) }
                 }
             }
+            val decodedConsolidated = obj.optBoolDual("showInConsolidated", "show_in_consolidated") ?: true
+            val decodedIncludeInCalculations = obj.optBoolDual("includeInCalculations", "include_in_calculations") ?: decodedConsolidated
             return InvestmentItem(
                 id = obj.optUuidDual("id", "id") ?: UUID.randomUUID(),
                 name = obj.optStringDual("name", "name") ?: "",
                 groupName = obj.optStringDual("groupName", "group_name") ?: "",
                 investmentAccountId = obj.optUuidDual("investmentAccountId", "investment_account_id") ?: UUID.randomUUID(),
                 balance = obj.optDoubleDual("balance", "balance") ?: 0.0,
-                showInConsolidated = obj.optBoolDual("showInConsolidated", "show_in_consolidated") ?: true,
+                showInConsolidated = decodedConsolidated,
+                includeInCalculations = decodedIncludeInCalculations,
                 iconSymbol = obj.optStringDual("iconSymbol", "icon_symbol") ?: "chart.line.uptrend.xyaxis",
                 colorHex = obj.optStringDual("colorHex", "color_hex") ?: "#10B981",
                 notes = obj.optStringDual("notes", "notes") ?: "",
@@ -381,6 +430,7 @@ data class CategoryProvision(
     val repeatForFutureMonths: Boolean = true,
     val monthlyOverrides: Map<Int, Double>? = null,
     val excludedYearMonthKeys: Set<Int>? = null,
+    val profileId: UUID? = null,
     val createdAt: Long = System.currentTimeMillis()
 ) {
     val cleanMonth: Int get() = month.coerceIn(1, 12)
@@ -403,6 +453,7 @@ data class CategoryProvision(
             if (excludedYearMonthKeys != null) {
                 put("excludedYearMonthKeys", JSONArray(excludedYearMonthKeys.toList()))
             }
+            putIfNotNull("profileId", profileId?.toString())
             put("createdAt", formatIsoUtc(createdAt))
         }
         return if (snakeCase) JsonUtils.toSnakeCaseJson(obj) as JSONObject else obj
@@ -418,6 +469,7 @@ data class CategoryProvision(
             repeatForFutureMonths = obj.optBoolDual("repeatForFutureMonths", "repeat_for_future_months") ?: true,
             monthlyOverrides = obj.optIntDoubleMapDual("monthlyOverrides", "monthly_overrides"),
             excludedYearMonthKeys = obj.optIntSetDual("excludedYearMonthKeys", "excluded_year_month_keys"),
+            profileId = obj.optUuidDual("profileId", "profile_id"),
             createdAt = obj.optDateMillisDual("createdAt", "created_at") ?: System.currentTimeMillis()
         )
     }
@@ -487,6 +539,7 @@ data class CategoryQuotaRule(
     val excludedYearMonthKeys: Set<Int>? = null,
     val quotaType: QuotaType = QuotaType.EXPENSE,
     val linkedInvestmentId: UUID? = null,
+    val profileId: UUID? = null,
     val createdAt: Long = System.currentTimeMillis()
 ) {
     val cleanMonth: Int get() = month.coerceIn(1, 12)
@@ -515,6 +568,7 @@ data class CategoryQuotaRule(
             }
             put("quotaType", quotaType.rawValue)
             putIfNotNull("linkedInvestmentId", linkedInvestmentId?.toString())
+            putIfNotNull("profileId", profileId?.toString())
             put("createdAt", formatIsoUtc(createdAt))
         }
         return if (snakeCase) JsonUtils.toSnakeCaseJson(obj) as JSONObject else obj
@@ -549,6 +603,7 @@ data class CategoryQuotaRule(
                 excludedYearMonthKeys = obj.optIntSetDual("excludedYearMonthKeys", "excluded_year_month_keys"),
                 quotaType = QuotaType.fromRaw(obj.optStringDual("quotaType", "quota_type")),
                 linkedInvestmentId = obj.optUuidDual("linkedInvestmentId", "linked_investment_id"),
+                profileId = obj.optUuidDual("profileId", "profile_id"),
                 createdAt = obj.optDateMillisDual("createdAt", "created_at") ?: System.currentTimeMillis()
             )
         }

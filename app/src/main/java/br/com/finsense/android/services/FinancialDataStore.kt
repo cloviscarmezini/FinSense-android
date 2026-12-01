@@ -87,6 +87,14 @@ class FinancialDataStore(
     private val _categoryQuotas = MutableStateFlow<List<CategoryQuotaRule>>(emptyList())
     val categoryQuotas: StateFlow<List<CategoryQuotaRule>> = _categoryQuotas.asStateFlow()
 
+    private val _profiles = MutableStateFlow<List<FinancialProfile>>(emptyList())
+    val profiles: StateFlow<List<FinancialProfile>> = _profiles.asStateFlow()
+
+    private val _activeProfileId = MutableStateFlow(UUID.randomUUID())
+    val activeProfileId: StateFlow<UUID> = _activeProfileId.asStateFlow()
+
+    private val activeProfileStorageKey = "finsense.android.activeProfileId"
+
     private val _selectedMonth = MutableStateFlow(System.currentTimeMillis())
     val selectedMonth: StateFlow<Long> = _selectedMonth.asStateFlow()
 
@@ -174,6 +182,7 @@ class FinancialDataStore(
             put("budgetProjectionScenario", _budgetProjectionScenario.value.rawValue)
             put("provisions", JSONArray(_provisions.value.map { it.toJson(false) }))
             put("categoryQuotas", JSONArray(_categoryQuotas.value.map { it.toJson(false) }))
+            put("profiles", JSONArray(_profiles.value.map { it.toJson(false) }))
         }.toString()
 
         persistenceExecutor.execute {
@@ -197,6 +206,8 @@ class FinancialDataStore(
     private fun loadFromDisk() {
         if (!databaseFile.exists()) {
             _categories.value = DefaultCategoriesCatalog.buildInitialCategories()
+            _profiles.value = emptyList()
+            migrateLegacyDataToMainProfileIfNeeded()
             saveToDisk()
             return
         }
@@ -218,9 +229,13 @@ class FinancialDataStore(
             }
             _provisions.value = parseArray(obj.optJSONArray("provisions"), CategoryProvision::fromJson)
             _categoryQuotas.value = parseArray(obj.optJSONArray("categoryQuotas"), CategoryQuotaRule::fromJson)
+            _profiles.value = parseArray(obj.optJSONArray("profiles"), FinancialProfile::fromJson)
 
             ensureRecurringTransactionsMaterialized(upToMillis = endOfYear(_selectedMonth.value))
-            val migrated = migrateInvestmentCategoriesIfNeeded()
+            var migrated = migrateInvestmentCategoriesIfNeeded()
+            if (migrateLegacyDataToMainProfileIfNeeded()) {
+                migrated = true
+            }
             for (plan in _amortizationPlans.value) {
                 syncPlannedAmortizationTransactions(plan.contractId, saveAfter = false)
             }
@@ -233,6 +248,8 @@ class FinancialDataStore(
             validateExpiredAmortizationPlans()
         } catch (_: Exception) {
             _categories.value = DefaultCategoriesCatalog.buildInitialCategories()
+            _profiles.value = emptyList()
+            migrateLegacyDataToMainProfileIfNeeded()
             saveToDisk()
         }
     }
@@ -265,6 +282,7 @@ class FinancialDataStore(
     }
 
     fun applySyncedSnapshot(
+        profiles: List<FinancialProfile>? = null,
         accounts: List<BankAccount>,
         creditCards: List<CreditCard>,
         creditCardInvoices: List<CreditCardInvoice>,
@@ -277,6 +295,9 @@ class FinancialDataStore(
         provisions: List<CategoryProvision>,
         categoryQuotas: List<CategoryQuotaRule>
     ) {
+        if (profiles != null) {
+            _profiles.value = profiles
+        }
         _accounts.value = accounts
         _creditCards.value = creditCards
         _creditCardInvoices.value = creditCardInvoices
@@ -288,11 +309,13 @@ class FinancialDataStore(
         _amortizationPlans.value = amortizationPlans
         _provisions.value = provisions
         _categoryQuotas.value = categoryQuotas
+        migrateLegacyDataToMainProfileIfNeeded()
         invalidateComputedCaches()
         saveToDisk()
     }
 
     fun resetAllData() {
+        _profiles.value = emptyList()
         _accounts.value = emptyList()
         _creditCards.value = emptyList()
         _creditCardInvoices.value = emptyList()
@@ -304,6 +327,7 @@ class FinancialDataStore(
         _amortizationPlans.value = emptyList()
         _provisions.value = emptyList()
         _categoryQuotas.value = emptyList()
+        migrateLegacyDataToMainProfileIfNeeded()
         invalidateComputedCaches()
         saveToDisk()
         cloudSyncService?.resetSyncState()
@@ -420,7 +444,8 @@ class FinancialDataStore(
         initialBalance: Double = 0.0,
         agency: String = "",
         accountNumber: String = "",
-        currencyCode: String = "BRL"
+        currencyCode: String = "BRL",
+        profileId: UUID? = null
     ): BankAccount {
         val acc = BankAccount(
             name = name,
@@ -431,7 +456,8 @@ class FinancialDataStore(
             initialBalance = initialBalance,
             agency = agency,
             accountNumber = accountNumber,
-            currencyCode = currencyCode
+            currencyCode = currencyCode,
+            profileId = profileId ?: _activeProfileId.value
         )
         _accounts.value = _accounts.value + acc
         save()
@@ -473,27 +499,27 @@ class FinancialDataStore(
     fun accountBalance(accountId: UUID): Double = currentBalance(accountId, null)
 
     val totalCurrentBalance: Double
-        get() = _accounts.value.sumOf { currentBalance(it.id, null) }
+        get() = activeAccounts.sumOf { currentBalance(it.id, null) }
 
     val totalCheckingBalanceNow: Double get() = totalCurrentBalance
 
     val totalInvestedAmount: Double
-        get() = _investments.value.sumOf { it.balance }
+        get() = activeInvestments.sumOf { it.balance }
 
     val consolidatedInvestmentsBalance: Double
-        get() = _investments.value.filter { it.showInConsolidated }.sumOf { it.balance }
+        get() = activeInvestments.filter { it.showInConsolidated }.sumOf { it.balance }
 
     val totalConsolidatedPatrimonyNow: Double
         get() = totalCheckingBalanceNow + consolidatedInvestmentsBalance
 
     val totalDebtAmount: Double
-        get() = _debts.value.filter { !it.isPaid }.sumOf { it.originalAmount }
+        get() = if (isActiveProfileMain) _debts.value.filter { !it.isPaid }.sumOf { it.originalAmount } else 0.0
 
     val totalContractPayoffBalance: Double
-        get() = _contracts.value.filter { !it.isSettled }.sumOf { currentContractPayoffBalance(it) }
+        get() = if (isActiveProfileMain) _contracts.value.filter { !it.isSettled }.sumOf { currentContractPayoffBalance(it) } else 0.0
 
     val totalContractNominalRemaining: Double
-        get() = _contracts.value.filter { !it.isSettled }.sumOf { contractRemainingInstallmentsCount(it).toDouble() * it.installmentAmount }
+        get() = if (isActiveProfileMain) _contracts.value.filter { !it.isSettled }.sumOf { contractRemainingInstallmentsCount(it).toDouble() * it.installmentAmount } else 0.0
 
     val totalLiabilitiesBalance: Double
         get() = totalDebtAmount + totalContractPayoffBalance
@@ -906,13 +932,18 @@ class FinancialDataStore(
     fun transactionsForMonth(dateMillis: Long): List<FinancialTransaction> {
         val ym = yearMonthKey(dateMillis)
         cachedMonthTransactionsByYM[ym]?.let { return it }
-        val filtered = _transactions.value.filter { isInMonth(it.date, dateMillis) }
+        val mainId = mainProfile?.id
+        val activeId = _activeProfileId.value
+        val filtered = _transactions.value.filter { (it.profileId ?: mainId) == activeId && isInMonth(it.date, dateMillis) }
         cachedMonthTransactionsByYM[ym] = filtered
         return filtered
     }
 
-    fun transactionsForYear(dateMillis: Long): List<FinancialTransaction> =
-        _transactions.value.filter { isInYear(it.date, dateMillis) }
+    fun transactionsForYear(dateMillis: Long): List<FinancialTransaction> {
+        val mainId = mainProfile?.id
+        val activeId = _activeProfileId.value
+        return _transactions.value.filter { (it.profileId ?: mainId) == activeId && isInYear(it.date, dateMillis) }
+    }
 
     fun createTransaction(
         name: String,
@@ -938,7 +969,10 @@ class FinancialDataStore(
         linkedQuotaId: UUID? = null,
         linkedQuotaUnits: Int? = null,
         linkedQuotaYearMonthKey: Int? = null,
-        ignoreInConsolidated: Boolean = false
+        ignoreInConsolidated: Boolean = false,
+        profileId: UUID? = null,
+        targetProfileId: UUID? = null,
+        linkedProfileTransactionId: UUID? = null
     ): FinancialTransaction {
         var resolvedIsPaid = isPaid
         var resolvedAccountId = accountId
@@ -957,6 +991,7 @@ class FinancialDataStore(
 
         val resolvedFreq = if (recurrenceMode == TransactionRecurrenceMode.RECURRING) recurrenceFrequency ?: RecurrenceFrequency.MONTHLY else recurrenceFrequency
         val resolvedSeries = if (recurrenceMode == TransactionRecurrenceMode.RECURRING) (seriesGroupId ?: UUID.randomUUID()) else seriesGroupId
+        val resolvedProfileId = profileId ?: account(resolvedAccountId)?.profileId ?: _activeProfileId.value
 
         val tx = FinancialTransaction(
             name = name,
@@ -983,7 +1018,10 @@ class FinancialDataStore(
             creditCardId = resolvedCardId,
             creditCardInvoiceYearMonthKey = resolvedYmKey,
             needsReview = needsReview,
-            sourceApp = sourceApp
+            sourceApp = sourceApp,
+            profileId = resolvedProfileId,
+            targetProfileId = targetProfileId,
+            linkedProfileTransactionId = linkedProfileTransactionId
         )
 
         _transactions.value = _transactions.value + tx
@@ -1026,6 +1064,9 @@ class FinancialDataStore(
 
         list[idx] = next
         _transactions.value = list
+        if (next.linkedProfileTransactionId != null) {
+            syncMirroredProfileTransaction(next)
+        }
 
         prev.creditCardId?.let { oldCid ->
             prev.creditCardInvoiceYearMonthKey?.let { oldYm -> syncCreditCardInvoice(oldCid, oldYm, saveAfter = false) }
@@ -1061,6 +1102,9 @@ class FinancialDataStore(
         val list = _transactions.value.toMutableList()
         list[idx] = updated
         _transactions.value = list
+        if (updated.linkedProfileTransactionId != null) {
+            syncMirroredProfileTransaction(updated)
+        }
 
         if (updated.isCardInvoicePayment && updated.creditCardId != null && updated.creditCardInvoiceYearMonthKey != null) {
             val invList = _creditCardInvoices.value.toMutableList()
@@ -1132,6 +1176,8 @@ class FinancialDataStore(
                         seriesGroupId = seriesId,
                         installmentIndex = null,
                         installmentTotal = null,
+                        profileId = seed.profileId,
+                        targetProfileId = seed.targetProfileId,
                         createdAt = System.currentTimeMillis()
                     )
                     newTxs.add(created)
@@ -1237,4 +1283,366 @@ class FinancialDataStore(
     internal fun setCreditCardInvoicesInternal(value: List<CreditCardInvoice>) { _creditCardInvoices.value = value }
     internal fun setProvisionsInternal(value: List<CategoryProvision>) { _provisions.value = value }
     internal fun setCategoryQuotasInternal(value: List<CategoryQuotaRule>) { _categoryQuotas.value = value }
+    internal fun setProfilesInternal(value: List<FinancialProfile>) { _profiles.value = value }
+
+    // MARK: - Perfis Financeiros Isolados & Repasse Bidirecional
+
+    val mainProfile: FinancialProfile?
+        get() = _profiles.value.firstOrNull { it.isMain } ?: _profiles.value.firstOrNull()
+
+    val activeProfile: FinancialProfile?
+        get() = _profiles.value.firstOrNull { it.id == _activeProfileId.value } ?: mainProfile
+
+    val isActiveProfileMain: Boolean
+        get() = activeProfile?.isMain ?: true
+
+    val selectableProfiles: List<FinancialProfile>
+        get() = _profiles.value
+            .filter { !it.isArchived }
+            .sortedWith(compareByDescending<FinancialProfile> { it.isMain }.thenBy { it.createdAt })
+
+    val secondaryProfiles: List<FinancialProfile>
+        get() = selectableProfiles.filter { !it.isMain }
+
+    val activeAccounts: List<BankAccount>
+        get() {
+            val mainId = mainProfile?.id
+            val activeId = _activeProfileId.value
+            return _accounts.value.filter { (it.profileId ?: mainId) == activeId }
+        }
+
+    val activeTransactions: List<FinancialTransaction>
+        get() {
+            val mainId = mainProfile?.id
+            val activeId = _activeProfileId.value
+            return _transactions.value.filter { (it.profileId ?: mainId) == activeId }
+        }
+
+    val activeProvisions: List<CategoryProvision>
+        get() {
+            val mainId = mainProfile?.id
+            val activeId = _activeProfileId.value
+            return _provisions.value.filter { (it.profileId ?: mainId) == activeId }
+        }
+
+    val activeCategoryQuotas: List<CategoryQuotaRule>
+        get() {
+            val mainId = mainProfile?.id
+            val activeId = _activeProfileId.value
+            return _categoryQuotas.value.filter { (it.profileId ?: mainId) == activeId }
+        }
+
+    val activeInvestments: List<InvestmentItem>
+        get() = if (isActiveProfileMain) _investments.value else emptyList()
+
+    val activeCreditCards: List<CreditCard>
+        get() = if (isActiveProfileMain) _creditCards.value else emptyList()
+
+    fun internalWalletAccount(profileId: UUID): BankAccount? {
+        val prof = _profiles.value.firstOrNull { it.id == profileId }
+        val walletId = prof?.internalAccountId
+        if (walletId != null) {
+            _accounts.value.firstOrNull { it.id == walletId }?.let { return it }
+        }
+        return _accounts.value.firstOrNull { it.profileId == profileId }
+    }
+
+    fun switchActiveProfile(profileId: UUID) {
+        val target = _profiles.value.firstOrNull { it.id == profileId && !it.isArchived } ?: return
+        _activeProfileId.value = target.id
+        storage.putString(activeProfileStorageKey, target.id.toString())
+        invalidateComputedCaches()
+    }
+
+    fun migrateLegacyDataToMainProfileIfNeeded(): Boolean {
+        var mutated = false
+        val profList = _profiles.value.toMutableList()
+        val main: FinancialProfile = profList.firstOrNull { it.isMain } ?: run {
+            val createdMain = FinancialProfile(
+                name = "Casa",
+                icon = "house.fill",
+                accentColorHex = "#3B82F6",
+                isMain = true,
+                internalAccountId = null
+            )
+            profList.add(0, createdMain)
+            mutated = true
+            createdMain
+        }
+
+        val accList = _accounts.value.toMutableList()
+        for (i in profList.indices) {
+            val p = profList[i]
+            if (p.isMain) continue
+            val hasWallet = p.internalAccountId != null && accList.any { it.id == p.internalAccountId }
+            if (!hasWallet) {
+                val existing = accList.firstOrNull { it.profileId == p.id }
+                if (existing != null) {
+                    profList[i] = p.copy(internalAccountId = existing.id)
+                    mutated = true
+                } else {
+                    val wallet = BankAccount(
+                        name = "Carteira — ${p.name}",
+                        iconSymbol = "wallet.pass.fill",
+                        colorHex = p.accentColorHex,
+                        initialBalance = 0.0,
+                        profileId = p.id
+                    )
+                    accList.add(wallet)
+                    profList[i] = p.copy(internalAccountId = wallet.id)
+                    mutated = true
+                }
+            }
+        }
+
+        val migratedAccounts = accList.map {
+            if (it.profileId == null) { mutated = true; it.copy(profileId = main.id) } else it
+        }
+        val migratedTxs = _transactions.value.map {
+            if (it.profileId == null) { mutated = true; it.copy(profileId = main.id) } else it
+        }
+        val migratedProvs = _provisions.value.map {
+            if (it.profileId == null) { mutated = true; it.copy(profileId = main.id) } else it
+        }
+        val migratedQuotas = _categoryQuotas.value.map {
+            if (it.profileId == null) { mutated = true; it.copy(profileId = main.id) } else it
+        }
+
+        _profiles.value = profList
+        _accounts.value = migratedAccounts
+        _transactions.value = migratedTxs
+        _provisions.value = migratedProvs
+        _categoryQuotas.value = migratedQuotas
+
+        val savedId = runCatching { storage.getString(activeProfileStorageKey)?.let(UUID::fromString) }.getOrNull()
+        val resolvedActiveId = when {
+            savedId != null && profList.any { it.id == savedId && !it.isArchived } -> savedId
+            profList.any { it.id == _activeProfileId.value && !it.isArchived } -> _activeProfileId.value
+            else -> main.id
+        }
+        _activeProfileId.value = resolvedActiveId
+        return mutated
+    }
+
+    fun createSecondaryProfile(
+        name: String,
+        icon: String = "person.crop.circle.fill",
+        accentColorHex: String = "#8B5CF6"
+    ): FinancialProfile {
+        val clean = name.trim().ifEmpty { "Novo Perfil" }
+        val profileId = UUID.randomUUID()
+        val wallet = BankAccount(
+            name = "Carteira — $clean",
+            iconSymbol = "wallet.pass.fill",
+            colorHex = accentColorHex,
+            initialBalance = 0.0,
+            profileId = profileId
+        )
+        val profile = FinancialProfile(
+            id = profileId,
+            name = clean,
+            icon = icon,
+            accentColorHex = accentColorHex,
+            isMain = false,
+            internalAccountId = wallet.id
+        )
+        _accounts.value = _accounts.value + wallet
+        _profiles.value = _profiles.value + profile
+        save()
+        cloudSyncService?.recordLocalMutation("financial_profiles", profile.id, SyncOperation.UPSERT, profile.toJson(false))
+        cloudSyncService?.recordLocalMutation("bank_accounts", wallet.id, SyncOperation.UPSERT, wallet.toJson(false))
+        return profile
+    }
+
+    fun updateProfile(profile: FinancialProfile) {
+        val list = _profiles.value.toMutableList()
+        val idx = list.indexOfFirst { it.id == profile.id }
+        if (idx < 0) return
+        list[idx] = profile
+        _profiles.value = list
+        profile.internalAccountId?.let { walletId ->
+            val accList = _accounts.value.toMutableList()
+            val wIdx = accList.indexOfFirst { it.id == walletId }
+            if (wIdx >= 0) {
+                val updatedWallet = accList[wIdx].copy(
+                    name = "Carteira — ${profile.name}",
+                    colorHex = profile.accentColorHex
+                )
+                accList[wIdx] = updatedWallet
+                _accounts.value = accList
+                cloudSyncService?.recordLocalMutation("bank_accounts", walletId, SyncOperation.UPSERT, updatedWallet.toJson(false))
+            }
+        }
+        save()
+        cloudSyncService?.recordLocalMutation("financial_profiles", profile.id, SyncOperation.UPSERT, profile.toJson(false))
+    }
+
+    fun archiveProfile(profileId: UUID) {
+        val list = _profiles.value.toMutableList()
+        val idx = list.indexOfFirst { it.id == profileId && !it.isMain }
+        if (idx < 0) return
+        val updated = list[idx].copy(isArchived = true)
+        list[idx] = updated
+        _profiles.value = list
+        if (_activeProfileId.value == profileId) {
+            mainProfile?.let { switchActiveProfile(it.id) }
+        }
+        save()
+        cloudSyncService?.recordLocalMutation("financial_profiles", profileId, SyncOperation.UPSERT, updated.toJson(false))
+    }
+
+    fun unarchiveProfile(profileId: UUID) {
+        val list = _profiles.value.toMutableList()
+        val idx = list.indexOfFirst { it.id == profileId }
+        if (idx < 0) return
+        val updated = list[idx].copy(isArchived = false)
+        list[idx] = updated
+        _profiles.value = list
+        save()
+        cloudSyncService?.recordLocalMutation("financial_profiles", profileId, SyncOperation.UPSERT, updated.toJson(false))
+    }
+
+    fun createProfileTransfer(
+        name: String,
+        details: String = "",
+        amount: Double,
+        date: Long,
+        isPaid: Boolean,
+        categoryId: UUID,
+        sourceAccountId: UUID,
+        targetProfileId: UUID,
+        recurrenceMode: TransactionRecurrenceMode = TransactionRecurrenceMode.SINGLE
+    ): Pair<FinancialTransaction, FinancialTransaction>? {
+        val sourceProf = mainProfile ?: return null
+        val targetProf = _profiles.value.firstOrNull { it.id == targetProfileId } ?: return null
+        val targetWallet = internalWalletAccount(targetProfileId) ?: return null
+
+        val sourceId = UUID.randomUUID()
+        val mirrorId = UUID.randomUUID()
+        val cleanTitle = name.trim().ifEmpty { "Repasse para ${targetProf.name}" }
+        val mirrorTitle = "Repasse — ${sourceProf.name}"
+
+        val sourceTx = FinancialTransaction(
+            id = sourceId,
+            name = cleanTitle,
+            details = details,
+            amount = abs(amount),
+            date = date,
+            type = TransactionType.EXPENSE,
+            isPaid = isPaid,
+            categoryId = categoryId,
+            accountId = sourceAccountId,
+            recurrenceMode = recurrenceMode,
+            transactionOrigin = TransactionOrigin.PROFILE_TRANSFER,
+            linkedEntityID = mirrorId,
+            profileId = sourceProf.id,
+            targetProfileId = targetProfileId,
+            linkedProfileTransactionId = mirrorId
+        )
+
+        val mirrorTx = FinancialTransaction(
+            id = mirrorId,
+            name = mirrorTitle,
+            details = cleanTitle,
+            amount = abs(amount),
+            date = date,
+            type = TransactionType.INCOME,
+            isPaid = isPaid,
+            categoryId = categoryId,
+            accountId = targetWallet.id,
+            recurrenceMode = recurrenceMode,
+            transactionOrigin = TransactionOrigin.PROFILE_TRANSFER,
+            linkedEntityID = sourceId,
+            profileId = targetProfileId,
+            targetProfileId = sourceProf.id,
+            linkedProfileTransactionId = sourceId
+        )
+
+        _transactions.value = _transactions.value + sourceTx + mirrorTx
+        save()
+        cloudSyncService?.recordLocalMutation("financial_transactions", sourceTx.id, SyncOperation.UPSERT, sourceTx.toJson(false))
+        cloudSyncService?.recordLocalMutation("financial_transactions", mirrorTx.id, SyncOperation.UPSERT, mirrorTx.toJson(false))
+        return sourceTx to mirrorTx
+    }
+
+    fun createReturnToGlobalTransfer(
+        name: String,
+        details: String = "",
+        amount: Double,
+        date: Long,
+        isPaid: Boolean,
+        categoryId: UUID,
+        sourceProfileId: UUID,
+        targetGlobalAccountId: UUID,
+        recurrenceMode: TransactionRecurrenceMode = TransactionRecurrenceMode.SINGLE
+    ): Pair<FinancialTransaction, FinancialTransaction>? {
+        val sourceProf = _profiles.value.firstOrNull { it.id == sourceProfileId && !it.isMain } ?: return null
+        val sourceWallet = internalWalletAccount(sourceProfileId) ?: return null
+        val mainProf = mainProfile ?: return null
+
+        val sourceId = UUID.randomUUID()
+        val mirrorId = UUID.randomUUID()
+        val cleanTitle = name.trim().ifEmpty { "Devolução para ${mainProf.name}" }
+        val mirrorTitle = "Devolução — ${sourceProf.name}"
+
+        val sourceTx = FinancialTransaction(
+            id = sourceId,
+            name = cleanTitle,
+            details = details,
+            amount = abs(amount),
+            date = date,
+            type = TransactionType.EXPENSE,
+            isPaid = isPaid,
+            categoryId = categoryId,
+            accountId = sourceWallet.id,
+            recurrenceMode = recurrenceMode,
+            transactionOrigin = TransactionOrigin.PROFILE_TRANSFER,
+            linkedEntityID = mirrorId,
+            profileId = sourceProf.id,
+            targetProfileId = mainProf.id,
+            linkedProfileTransactionId = mirrorId
+        )
+
+        val mirrorTx = FinancialTransaction(
+            id = mirrorId,
+            name = mirrorTitle,
+            details = cleanTitle,
+            amount = abs(amount),
+            date = date,
+            type = TransactionType.INCOME,
+            isPaid = isPaid,
+            categoryId = categoryId,
+            accountId = targetGlobalAccountId,
+            recurrenceMode = recurrenceMode,
+            transactionOrigin = TransactionOrigin.PROFILE_TRANSFER,
+            linkedEntityID = sourceId,
+            profileId = mainProf.id,
+            targetProfileId = sourceProf.id,
+            linkedProfileTransactionId = sourceId
+        )
+
+        _transactions.value = _transactions.value + sourceTx + mirrorTx
+        save()
+        cloudSyncService?.recordLocalMutation("financial_transactions", sourceTx.id, SyncOperation.UPSERT, sourceTx.toJson(false))
+        cloudSyncService?.recordLocalMutation("financial_transactions", mirrorTx.id, SyncOperation.UPSERT, mirrorTx.toJson(false))
+        return sourceTx to mirrorTx
+    }
+
+    fun syncMirroredProfileTransaction(sourceTx: FinancialTransaction) {
+        val mirrorId = sourceTx.linkedProfileTransactionId ?: return
+        val list = _transactions.value.toMutableList()
+        val idx = list.indexOfFirst { it.id == mirrorId }
+        if (idx < 0) return
+        val updatedMirror = list[idx].copy(
+            amount = sourceTx.amount,
+            date = sourceTx.date,
+            categoryId = sourceTx.categoryId,
+            isPaid = sourceTx.isPaid,
+            ignoreInConsolidated = sourceTx.ignoreInConsolidated,
+            recurrenceMode = sourceTx.recurrenceMode
+        )
+        list[idx] = updatedMirror
+        _transactions.value = list
+        cloudSyncService?.recordLocalMutation("financial_transactions", updatedMirror.id, SyncOperation.UPSERT, updatedMirror.toJson(false))
+    }
 }

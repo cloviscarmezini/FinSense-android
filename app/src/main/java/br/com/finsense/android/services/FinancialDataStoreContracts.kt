@@ -21,14 +21,17 @@ fun FinancialDataStore.createInvestment(
     balance: Double = 0.0,
     colorHex: String = "#10B981",
     notes: String = "",
-    showInConsolidated: Boolean = true
+    showInConsolidated: Boolean = true,
+    includeInCalculations: Boolean = true
 ): InvestmentItem {
+    val resolvedInclude = if (showInConsolidated) true else includeInCalculations
     val inv = InvestmentItem(
         name = name,
         groupName = groupName,
         investmentAccountId = investmentAccountId,
         balance = max(0.0, balance),
         showInConsolidated = showInConsolidated,
+        includeInCalculations = resolvedInclude,
         colorHex = colorHex,
         notes = notes
     )
@@ -62,24 +65,47 @@ fun FinancialDataStore.toggleInvestmentConsolidated(investmentId: UUID) {
     val list = investments.value.toMutableList()
     val idx = list.indexOfFirst { it.id == investmentId }
     if (idx < 0) return
-    val updated = list[idx].copy(showInConsolidated = !list[idx].showInConsolidated)
+    val nextConsolidated = !list[idx].showInConsolidated
+    val updated = list[idx].copy(
+        showInConsolidated = nextConsolidated,
+        includeInCalculations = if (nextConsolidated) true else list[idx].includeInCalculations
+    )
     list[idx] = updated
     setInvestmentsInternal(list)
+    syncFutureInvestmentRedemptionsVisibility(updated)
+    save()
+    cloudSyncService?.recordLocalMutation("investment_items", updated.id, SyncOperation.UPSERT, updated.toJson(false))
+}
 
-    // Atualiza futuras transações de resgate (.investmentRedemption) de acordo com showInConsolidated
+fun FinancialDataStore.toggleInvestmentIncludedInCalculations(investmentId: UUID) {
+    val list = investments.value.toMutableList()
+    val idx = list.indexOfFirst { it.id == investmentId }
+    if (idx < 0) return
+    val nextInclude = !list[idx].includeInCalculations
+    val updated = list[idx].copy(
+        includeInCalculations = nextInclude,
+        showInConsolidated = if (!nextInclude) false else list[idx].showInConsolidated
+    )
+    list[idx] = updated
+    setInvestmentsInternal(list)
+    syncFutureInvestmentRedemptionsVisibility(updated)
+    save()
+    cloudSyncService?.recordLocalMutation("investment_items", updated.id, SyncOperation.UPSERT, updated.toJson(false))
+}
+
+private fun FinancialDataStore.syncFutureInvestmentRedemptionsVisibility(investment: InvestmentItem) {
+    val countsInCalculations = investment.countsInProjectedCalculations
     val updatedTxs = transactions.value.map { tx ->
-        if (tx.linkedInvestmentId == investmentId &&
+        if (tx.linkedInvestmentId == investment.id &&
             tx.transactionOrigin == TransactionOrigin.INVESTMENT_REDEMPTION &&
             !tx.isPaid
         ) {
-            val next = tx.copy(ignoreInConsolidated = updated.showInConsolidated)
+            val next = tx.copy(ignoreInConsolidated = countsInCalculations)
             cloudSyncService?.recordLocalMutation("financial_transactions", next.id, SyncOperation.UPSERT, next.toJson(false))
             next
         } else tx
     }
     setTransactionsInternal(updatedTxs)
-    save()
-    cloudSyncService?.recordLocalMutation("investment_items", updated.id, SyncOperation.UPSERT, updated.toJson(false))
 }
 
 fun FinancialDataStore.recordInvestmentMovement(
@@ -100,7 +126,7 @@ fun FinancialDataStore.recordInvestmentMovement(
     val catId = if (type == InvestmentMovementType.DEPOSIT) investmentDepositCategoryId() else investmentRedemptionCategoryId()
     val txType = if (type == InvestmentMovementType.DEPOSIT) TransactionType.EXPENSE else TransactionType.INCOME
     val txOrigin = if (type == InvestmentMovementType.DEPOSIT) TransactionOrigin.INVESTMENT_DEPOSIT else TransactionOrigin.INVESTMENT_REDEMPTION
-    val ignoreInConsol = if (type == InvestmentMovementType.WITHDRAWAL && isFuture) inv.showInConsolidated else false
+    val ignoreInConsol = if (type == InvestmentMovementType.WITHDRAWAL && isFuture) inv.countsInProjectedCalculations else false
 
     val tx = FinancialTransaction(
         name = "${type.title}: ${inv.name}",
@@ -991,6 +1017,12 @@ fun FinancialDataStore.revertLinkedEntities(tx: FinancialTransaction) {
                 setContractsInternal(cList)
                 cloudSyncService?.recordLocalMutation("credit_contracts", updated.id, SyncOperation.UPSERT, updated.toJson(false))
             }
+        }
+    }
+    if (tx.effectiveOrigin == TransactionOrigin.PROFILE_TRANSFER) {
+        tx.linkedProfileTransactionId?.let { mirrorId ->
+            setTransactionsInternal(transactions.value.filterNot { it.id == mirrorId })
+            cloudSyncService?.recordLocalMutation("financial_transactions", mirrorId, SyncOperation.DELETE)
         }
     }
 }

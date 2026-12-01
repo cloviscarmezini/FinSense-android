@@ -47,7 +47,10 @@ fun DashboardScreen(
 ) {
     val selectedMonth by store.selectedMonth.collectAsState()
     val periodMode by store.dashboardPeriodMode.collectAsState()
-    val accounts by store.accounts.collectAsState()
+    val profiles by store.profiles.collectAsState()
+    val activeProfileId by store.activeProfileId.collectAsState()
+    val allAccounts by store.accounts.collectAsState()
+    val accounts = remember(allAccounts, profiles, activeProfileId) { store.activeAccounts }
     val cards by store.creditCards.collectAsState()
     val debts by store.debts.collectAsState()
     val contracts by store.contracts.collectAsState()
@@ -67,25 +70,25 @@ fun DashboardScreen(
     var showAddCardSheet by remember { mutableStateOf(false) }
     var showProvisionsSheet by remember { mutableStateOf(false) }
 
-    val summary = remember(selectedMonth, isAnnual, transactions, accounts, cards, provisions, quotas, contracts, scenario) {
+    val summary = remember(selectedMonth, isAnnual, transactions, accounts, cards, provisions, quotas, contracts, scenario, activeProfileId) {
         store.buildUnifiedFinancialKPISummary(selectedMonth, isAnnual)
     }
-    val intraAnalysis = remember(selectedMonth, isAnnual, transactions, accounts, provisions, quotas, contracts, scenario) {
+    val intraAnalysis = remember(selectedMonth, isAnnual, transactions, accounts, provisions, quotas, contracts, scenario, activeProfileId) {
         if (!isAnnual && !summary.isPast) store.buildIntraMonthCashFlowAnalysis(selectedMonth) else null
     }
-    val cashFlowPoints = remember(selectedMonth, isAnnual, transactions, provisions, quotas, scenario) {
+    val cashFlowPoints = remember(selectedMonth, isAnnual, transactions, provisions, quotas, scenario, activeProfileId) {
         store.calculateCashFlowSeries(selectedMonth, isAnnual)
     }
-    val categorySlices = remember(selectedMonth, isAnnual, transactions, scenario) {
+    val categorySlices = remember(selectedMonth, isAnnual, transactions, scenario, activeProfileId) {
         store.calculateCategoryBreakdown(selectedMonth, isAnnual)
     }
-    val healthMetrics = remember(selectedMonth, isAnnual, transactions, contracts, provisions, quotas, scenario) {
+    val healthMetrics = remember(selectedMonth, isAnnual, transactions, contracts, provisions, quotas, scenario, activeProfileId) {
         store.calculateFinancialHealthMetrics(selectedMonth, isAnnual)
     }
-    val provisionEnvelopes = remember(selectedMonth, provisions, transactions) {
+    val provisionEnvelopes = remember(selectedMonth, provisions, transactions, activeProfileId) {
         store.provisionEnvelopes(selectedMonth)
     }
-    val quotaEnvelopes = remember(selectedMonth, quotas, transactions) {
+    val quotaEnvelopes = remember(selectedMonth, quotas, transactions, activeProfileId) {
         store.calculateQuotaEnvelopes(selectedMonth)
     }
 
@@ -113,6 +116,44 @@ fun DashboardScreen(
             onTrailingClick = { showAddTxSheet = true },
             isAccentTrailing = true
         )
+
+        val selectableProfiles = remember(profiles) { store.selectableProfiles }
+        if (selectableProfiles.size > 1) {
+            var profileMenuExpanded by remember { mutableStateOf(false) }
+            val currentProf = store.activeProfile
+            Box(modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)) {
+                AssistChip(
+                    onClick = { profileMenuExpanded = true },
+                    label = {
+                        Text(
+                            "Workspace: ${currentProf?.name ?: "Casa"}",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colorFromHex(currentProf?.accentColorHex ?: "#3B82F6")
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            SymbolIconMapper.resolve(currentProf?.icon ?: "house.fill"),
+                            contentDescription = null,
+                            tint = colorFromHex(currentProf?.accentColorHex ?: "#3B82F6"),
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                )
+                DropdownMenu(expanded = profileMenuExpanded, onDismissRequest = { profileMenuExpanded = false }) {
+                    selectableProfiles.forEach { prof ->
+                        DropdownMenuItem(
+                            text = { Text(if (prof.id == activeProfileId) "✓ ${prof.name}" else prof.name) },
+                            onClick = {
+                                profileMenuExpanded = false
+                                store.switchActiveProfile(prof.id)
+                            }
+                        )
+                    }
+                }
+            }
+        }
 
         PeriodNavigatorBar(
             title = if (isAnnual) "Ano ${AppFormatters.yearString(selectedMonth)}" else AppFormatters.monthYear(selectedMonth),
@@ -319,6 +360,7 @@ fun DashboardScreen(
                 }
 
                 // Passivos & Compromissos
+                if (store.isActiveProfileMain) {
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(
@@ -341,6 +383,7 @@ fun DashboardScreen(
                             LiabilityMiniCard("Financiamentos", financingPayoffTotal, Icons.Rounded.Home, "#8B5CF6", Modifier.weight(1f))
                         }
                     }
+                }
                 }
 
                 // Income Commitment Donut
@@ -423,6 +466,7 @@ fun DashboardScreen(
                 }
 
                 // Meus Cartões Carousel
+                if (store.isActiveProfileMain) {
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
@@ -512,6 +556,7 @@ fun DashboardScreen(
                             }
                         }
                     }
+                }
                 }
 
                 // Financial Health Card

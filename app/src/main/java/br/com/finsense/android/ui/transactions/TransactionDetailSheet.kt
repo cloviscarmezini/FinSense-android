@@ -37,7 +37,10 @@ fun TransactionDetailSheet(
     initialCreditCardId: UUID? = null,
     onDismiss: () -> Unit
 ) {
-    val accounts by store.accounts.collectAsState()
+    val profiles by store.profiles.collectAsState()
+    val activeProfileId by store.activeProfileId.collectAsState()
+    val allAccounts by store.accounts.collectAsState()
+    val accounts = remember(allAccounts, profiles, activeProfileId) { store.activeAccounts }
     val cards by store.creditCards.collectAsState()
     val categories by store.categories.collectAsState()
 
@@ -79,6 +82,12 @@ fun TransactionDetailSheet(
     var installmentsCount by remember { mutableIntStateOf(editingTransaction?.installmentTotal ?: 2) }
     var showDatePicker by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    var isProfileTransfer by remember { mutableStateOf(false) }
+    var selectedTargetProfileId by remember { mutableStateOf(store.secondaryProfiles.firstOrNull()?.id) }
+    var isReturnToGlobal by remember { mutableStateOf(false) }
+    var selectedReturnGlobalAccountId by remember {
+        mutableStateOf(allAccounts.firstOrNull { (it.profileId ?: store.mainProfile?.id) == store.mainProfile?.id }?.id)
+    }
 
     val parsedAmount = AppFormatters.parseAmount(amountText) ?: 0.0
     val usesCardNow = type == TransactionType.EXPENSE && useCreditCard && selectedCardId != null
@@ -164,6 +173,30 @@ fun TransactionDetailSheet(
                                     seriesGroupId = groupId
                                 )
                             }
+                        } else if (isProfileTransfer && type == TransactionType.EXPENSE && store.isActiveProfileMain && selectedTargetProfileId != null) {
+                            store.createProfileTransfer(
+                                name = name.trim(),
+                                details = details.trim(),
+                                amount = parsedAmount,
+                                date = dateMillis,
+                                isPaid = isPaid,
+                                categoryId = catId,
+                                sourceAccountId = accId,
+                                targetProfileId = selectedTargetProfileId!!,
+                                recurrenceMode = if (recurrenceMode == TransactionRecurrenceMode.RECURRING) TransactionRecurrenceMode.RECURRING else TransactionRecurrenceMode.SINGLE
+                            )
+                        } else if (isReturnToGlobal && type == TransactionType.EXPENSE && !store.isActiveProfileMain && selectedReturnGlobalAccountId != null) {
+                            store.createReturnToGlobalTransfer(
+                                name = name.trim(),
+                                details = details.trim(),
+                                amount = parsedAmount,
+                                date = dateMillis,
+                                isPaid = isPaid,
+                                categoryId = catId,
+                                sourceProfileId = activeProfileId,
+                                targetGlobalAccountId = selectedReturnGlobalAccountId!!,
+                                recurrenceMode = if (recurrenceMode == TransactionRecurrenceMode.RECURRING) TransactionRecurrenceMode.RECURRING else TransactionRecurrenceMode.SINGLE
+                            )
                         } else {
                             store.createTransaction(
                                 name = name.trim(),
@@ -255,7 +288,7 @@ fun TransactionDetailSheet(
             }
 
             // Classificação: Meio de Pagamento + Conta/Cartão + Categoria
-            if (type == TransactionType.EXPENSE && cards.isNotEmpty()) {
+            if (type == TransactionType.EXPENSE && store.isActiveProfileMain && cards.isNotEmpty()) {
                 SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                     SegmentedButton(
                         selected = !useCreditCard,
@@ -310,6 +343,43 @@ fun TransactionDetailSheet(
                     options = accounts.map { it.id to it.name },
                     onSelect = { selectedAccountId = it }
                 )
+            }
+
+            if (editingTransaction == null && type == TransactionType.EXPENSE && !usesCardNow) {
+                val secondaryProfs = store.secondaryProfiles
+                if (store.isActiveProfileMain && secondaryProfs.isNotEmpty()) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("Destinar a um Perfil", color = LiquidColors.textPrimary, fontSize = 13.5.sp)
+                        Switch(checked = isProfileTransfer, onCheckedChange = { isProfileTransfer = it })
+                    }
+                    if (isProfileTransfer) {
+                        val tId = selectedTargetProfileId ?: secondaryProfs.first().id
+                        SimpleDropdownSelector(
+                            label = "Perfil Destino",
+                            selectedLabel = secondaryProfs.firstOrNull { it.id == tId }?.name ?: "Selecione",
+                            options = secondaryProfs.map { it.id to it.name },
+                            onSelect = { selectedTargetProfileId = it }
+                        )
+                    }
+                } else if (!store.isActiveProfileMain) {
+                    val mainId = store.mainProfile?.id
+                    val globalAccounts = allAccounts.filter { (it.profileId ?: mainId) == mainId }
+                    if (globalAccounts.isNotEmpty()) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text("Devolver para Global", color = LiquidColors.textPrimary, fontSize = 13.5.sp)
+                            Switch(checked = isReturnToGlobal, onCheckedChange = { isReturnToGlobal = it })
+                        }
+                        if (isReturnToGlobal) {
+                            val gId = selectedReturnGlobalAccountId ?: globalAccounts.first().id
+                            SimpleDropdownSelector(
+                                label = "Conta Global Destino",
+                                selectedLabel = globalAccounts.firstOrNull { it.id == gId }?.name ?: "Selecione",
+                                options = globalAccounts.map { it.id to it.name },
+                                onSelect = { selectedReturnGlobalAccountId = it }
+                            )
+                        }
+                    }
+                }
             }
 
             val typedCategories = categories.filter { it.type == type }

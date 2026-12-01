@@ -196,6 +196,7 @@ data class SyncTombstoneDTO(
 }
 
 data class SyncDeltasContainerDTO(
+    val financialProfiles: List<FinancialProfile>? = null,
     val bankAccounts: List<BankAccount>? = null,
     val creditCards: List<CreditCard>? = null,
     val creditCardInvoices: List<CreditCardInvoice>? = null,
@@ -209,7 +210,8 @@ data class SyncDeltasContainerDTO(
     val categoryQuotaRules: List<CategoryQuotaRule>? = null
 ) {
     val isEmpty: Boolean
-        get() = (bankAccounts.isNullOrEmpty()) &&
+        get() = (financialProfiles.isNullOrEmpty()) &&
+            (bankAccounts.isNullOrEmpty()) &&
             (creditCards.isNullOrEmpty()) &&
             (creditCardInvoices.isNullOrEmpty()) &&
             (categories.isNullOrEmpty()) &&
@@ -232,6 +234,7 @@ data class SyncDeltasContainerDTO(
         }
 
         fun fromJson(obj: JSONObject): SyncDeltasContainerDTO = SyncDeltasContainerDTO(
+            financialProfiles = parseList(obj, "financial_profiles", FinancialProfile::fromJson),
             bankAccounts = parseList(obj, "bank_accounts", BankAccount::fromJson),
             creditCards = parseList(obj, "credit_cards", CreditCard::fromJson),
             creditCardInvoices = parseList(obj, "credit_card_invoices", CreditCardInvoice::fromJson),

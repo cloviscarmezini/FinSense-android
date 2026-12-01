@@ -82,7 +82,10 @@ fun AccountsManagerScreen(
     onBack: () -> Unit,
     onOpenCreditCards: () -> Unit
 ) {
-    val accounts by store.accounts.collectAsState()
+    val profiles by store.profiles.collectAsState()
+    val activeProfileId by store.activeProfileId.collectAsState()
+    val allAccounts by store.accounts.collectAsState()
+    val accounts = remember(allAccounts, profiles, activeProfileId) { store.activeAccounts }
     val cards by store.creditCards.collectAsState()
     val transactions by store.transactions.collectAsState()
 
@@ -116,10 +119,12 @@ fun AccountsManagerScreen(
                         text = { Text("Nova Conta Bancária") },
                         onClick = { menuExpanded = false; editingAccount = null; showAccountSheet = true }
                     )
-                    DropdownMenuItem(
-                        text = { Text("Novo Cartão de Crédito") },
-                        onClick = { menuExpanded = false; editingCard = null; showCardSheet = true }
-                    )
+                    if (store.isActiveProfileMain) {
+                        DropdownMenuItem(
+                            text = { Text("Novo Cartão de Crédito") },
+                            onClick = { menuExpanded = false; editingCard = null; showCardSheet = true }
+                        )
+                    }
                 }
             }
         }

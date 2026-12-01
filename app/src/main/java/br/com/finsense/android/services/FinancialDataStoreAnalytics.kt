@@ -16,7 +16,7 @@ fun FinancialDataStore.provisionEnvelopes(monthReferenceMillis: Long): List<Cate
     val ld = localDate(monthReferenceMillis)
     val ymKey = ld.year * 100 + ld.monthValue
     val monthTxs = transactionsForMonth(monthReferenceMillis)
-    val byCat = provisions.value.groupBy { it.categoryId }
+    val byCat = activeProvisions.groupBy { it.categoryId }
     val result = mutableListOf<CategoryProvisionEnvelope>()
 
     for ((catId, rules) in byCat) {
@@ -78,7 +78,9 @@ fun FinancialDataStore.setProvision(
     val cleanMonth = month.coerceIn(1, 12)
     val ymKey = year * 100 + cleanMonth
     val list = provisions.value.toMutableList()
-    val exactIdx = list.indexOfFirst { it.categoryId == categoryId && it.yearMonthKey == ymKey }
+    val mainId = mainProfile?.id
+    val activeId = activeProfileId.value
+    val exactIdx = list.indexOfFirst { it.categoryId == categoryId && it.yearMonthKey == ymKey && (it.profileId ?: mainId) == activeId }
     val cleanAmount = max(0.0, amount)
 
     val saved = if (exactIdx >= 0) {
@@ -95,7 +97,8 @@ fun FinancialDataStore.setProvision(
             year = year,
             month = cleanMonth,
             estimatedAmount = cleanAmount,
-            repeatForFutureMonths = repeatForFutureMonths
+            repeatForFutureMonths = repeatForFutureMonths,
+            profileId = activeId
         )
         list.add(created)
         created
@@ -192,7 +195,7 @@ fun FinancialDataStore.calculateQuotaEnvelopes(monthReferenceMillis: Long): List
     val ld = localDate(monthReferenceMillis)
     val ymKey = ld.year * 100 + ld.monthValue
     val monthTxs = transactionsForMonth(monthReferenceMillis)
-    val bySeries = categoryQuotas.value.groupBy { it.seriesId }
+    val bySeries = activeCategoryQuotas.groupBy { it.seriesId }
     val result = mutableListOf<CategoryQuotaEnvelope>()
 
     for ((seriesId, rules) in bySeries) {
@@ -287,7 +290,8 @@ fun FinancialDataStore.createQuota(
         estimatedUnitPrice = max(0.0, estimatedUnitPrice),
         repeatForFutureMonths = repeatForFutureMonths,
         quotaType = quotaType,
-        linkedInvestmentId = linkedInvestmentId
+        linkedInvestmentId = linkedInvestmentId,
+        profileId = activeProfileId.value
     )
     setCategoryQuotasInternal(categoryQuotas.value + rule)
     save()
@@ -569,8 +573,8 @@ fun FinancialDataStore.accumulatedConsolidatedBalance(
     includeProjectedUnpaid: Boolean = true
 ): Double {
     val cutoff = endOfMonth(throughMonthMillis)
-    val initialAccountsSum = accounts.value.sumOf { it.initialBalance }
-    val transactionsDelta = transactions.value
+    val initialAccountsSum = activeAccounts.sumOf { it.initialBalance }
+    val transactionsDelta = activeTransactions
         .filter { tx ->
             !tx.ignoreInConsolidated &&
                 !tx.isCreditCardExpense &&
@@ -578,7 +582,9 @@ fun FinancialDataStore.accumulatedConsolidatedBalance(
                 (if (includeProjectedUnpaid) true else tx.isPaid)
         }
         .sumOf { effectiveSignedTransactionAmount(it) }
-    val consolidatedInv = consolidatedInvestmentsBalance
+    val consolidatedInv = activeInvestments
+        .filter { if (includeProjectedUnpaid) it.countsInProjectedCalculations else it.showInConsolidated }
+        .sumOf { it.balance }
     val remainingProvs = if (includeProjectedUnpaid) accumulatedRemainingProvisions(throughMonthMillis, effectiveCurrentDateMillis) else 0.0
     return initialAccountsSum + transactionsDelta + consolidatedInv - remainingProvs
 }
@@ -707,8 +713,8 @@ fun FinancialDataStore.buildUnifiedFinancialKPISummary(
     val operationalNetBalance = projectedIncome - recordedExpense
 
     val cutoffDate = if (isAnnual) endOfYear(referenceDateMillis) else endOfMonth(referenceDateMillis)
-    val initialSum = accounts.value.sumOf { it.initialBalance }
-    val txDelta = transactions.value
+    val initialSum = activeAccounts.sumOf { it.initialBalance }
+    val txDelta = activeTransactions
         .filter { tx ->
             !tx.ignoreInConsolidated &&
                 !tx.isCreditCardExpense &&
@@ -717,7 +723,10 @@ fun FinancialDataStore.buildUnifiedFinancialKPISummary(
         }
         .sumOf { effectiveSignedTransactionAmount(it) }
 
-    val projectedAccountBalance = initialSum + txDelta + consolidatedInvestmentsBalance
+    val investmentsForBalance = activeInvestments
+        .filter { if (isClosed) it.showInConsolidated else it.countsInProjectedCalculations }
+        .sumOf { it.balance }
+    val projectedAccountBalance = initialSum + txDelta + investmentsForBalance
     val balanceIfAllBudgetsConsumed = if (isClosed) {
         projectedAccountBalance
     } else {

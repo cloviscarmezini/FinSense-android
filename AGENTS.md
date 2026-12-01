@@ -117,6 +117,15 @@ FinSense-android (Mobile App)
 - `WalletNotificationListenerService` (opcional, habilitado pelo usuário nas configurações de acesso a notificações do Android) e intent deep link `finsense://log-purchase` capturam valor, estabelecimento, cartão/conta e data.
 - `WalletPayAutomationCoordinator` aplica o mesmo algoritmo de matching (alias, nome do cartão, últimos 4 dígitos, bandeira, conta e fallback), cria lançamento com `needsReview = true` e `sourceApp = "google_wallet"`, grava em disco de forma síncrona e dispara sync em segundo plano se habilitada.
 
+### 2.7. Perfis Financeiros Isolados (Workspaces) & Repasse Bidirecional
+- `FinancialProfile` (sincronizado via `financial_profiles`) isola contas, transações, provisões, cotas, fluxo de caixa e KPIs por `profileId`, mantendo categorias globais compartilhadas.
+- Perfis secundários recebem Carteira Interna desacoplada (`internalAccountId`) e suportam repasses bidirecionais (`Global ↔ Perfil`) espelhados atomicamente via `linkedProfileTransactionId` e `TransactionOrigin.PROFILE_TRANSFER`.
+- Em perfis secundários, módulos globais (cartões de crédito, investimentos, dívidas, empréstimos e financiamentos) ficam ocultos.
+
+### 2.8. Investimentos: "Exibir no consolidado" vs. "Contabilizar nos cálculos"
+- `InvestmentItem` possui `includeInCalculations` (default `true` ou igual ao `showInConsolidated` em dados legados) e `countsInProjectedCalculations` (`showInConsolidated || includeInCalculations`).
+- Permite ocultar o ativo do saldo consolidado atual mantendo-o nas projeções futuras (ex.: "Saldo Previsto Fim do Mês").
+
 ---
 
 ## 3. Instruções de Build e Execução de Testes no Android

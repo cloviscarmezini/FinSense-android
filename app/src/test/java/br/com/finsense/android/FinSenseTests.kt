@@ -1038,4 +1038,93 @@ class FinSenseTests {
         assertNotNull(dto.resolvedData)
         assertEquals("Conta Stringified", dto.resolvedData?.optString("name"))
     }
+
+    @Test
+    fun testIsolatedProfilesAndBidirectionalTransfer() {
+        val store = newStore()
+        val mainId = store.mainProfile?.id
+        assertNotNull(mainId)
+        assertTrue(store.isActiveProfileMain)
+
+        val globalAcc = store.createAccount(name = "Conta Global", initialBalance = 2000.0)
+        val secondary = store.createSecondaryProfile(name = "Clovis", accentColorHex = "#8B5CF6")
+        assertNotNull(secondary.internalAccountId)
+        assertEquals(1, store.activeAccounts.size)
+
+        val expCatId = store.categories.value.first { it.type == TransactionType.EXPENSE }.id
+
+        // 1. Repasse Global -> Perfil (previsto)
+        val pair = store.createProfileTransfer(
+            name = "Mesada Clovis",
+            amount = 500.0,
+            date = System.currentTimeMillis(),
+            isPaid = false,
+            categoryId = expCatId,
+            sourceAccountId = globalAcc.id,
+            targetProfileId = secondary.id
+        )
+        assertNotNull(pair)
+        val (sourceTx, mirrorTx) = pair!!
+        assertEquals(mirrorTx.id, sourceTx.linkedProfileTransactionId)
+        assertEquals(sourceTx.id, mirrorTx.linkedProfileTransactionId)
+
+        assertEquals(2000.0, store.totalCheckingBalanceNow, 0.01)
+
+        store.switchActiveProfile(secondary.id)
+        assertFalse(store.isActiveProfileMain)
+        assertEquals(0.0, store.totalCheckingBalanceNow, 0.01)
+        val secSummary = store.buildUnifiedFinancialKPISummary(System.currentTimeMillis(), isAnnual = false)
+        assertEquals(500.0, secSummary.projectedAccountBalance, 0.01)
+
+        store.switchActiveProfile(mainId!!)
+        assertTrue(store.toggleTransactionPaid(sourceTx.id))
+        assertEquals(1500.0, store.totalCheckingBalanceNow, 0.01)
+
+        store.switchActiveProfile(secondary.id)
+        assertEquals(500.0, store.totalCheckingBalanceNow, 0.01)
+
+        // 2. Devolução Perfil -> Global
+        val returnPair = store.createReturnToGlobalTransfer(
+            name = "Devolução",
+            amount = 150.0,
+            date = System.currentTimeMillis(),
+            isPaid = true,
+            categoryId = expCatId,
+            sourceProfileId = secondary.id,
+            targetGlobalAccountId = globalAcc.id
+        )
+        assertNotNull(returnPair)
+        assertEquals(350.0, store.totalCheckingBalanceNow, 0.01)
+
+        store.switchActiveProfile(mainId)
+        assertEquals(1650.0, store.totalCheckingBalanceNow, 0.01)
+
+        // 3. Exclusão propaga atomicamente
+        store.deleteTransaction(returnPair!!.first.id)
+        assertEquals(1500.0, store.totalCheckingBalanceNow, 0.01)
+    }
+
+    @Test
+    fun testInvestmentIncludeInCalculationsDecoupledFromConsolidated() {
+        val store = newStore()
+        val acc = store.createAccount(name = "Conta Corrente", initialBalance = 1000.0)
+        val inv = store.createInvestment(
+            name = "Reserva Oculta",
+            groupName = "Renda Fixa",
+            investmentAccountId = acc.id,
+            balance = 5000.0,
+            showInConsolidated = false,
+            includeInCalculations = true
+        )
+
+        assertEquals(0.0, store.consolidatedInvestmentsBalance, 0.01)
+        assertEquals(1000.0, store.totalConsolidatedPatrimonyNow, 0.01)
+        assertEquals(6000.0, store.accumulatedConsolidatedBalance(System.currentTimeMillis(), includeProjectedUnpaid = true), 0.01)
+
+        val summary = store.buildUnifiedFinancialKPISummary(System.currentTimeMillis(), isAnnual = false)
+        assertEquals(6000.0, summary.projectedAccountBalance, 0.01)
+
+        store.toggleInvestmentIncludedInCalculations(inv.id)
+        assertEquals(1000.0, store.accumulatedConsolidatedBalance(System.currentTimeMillis(), includeProjectedUnpaid = true), 0.01)
+    }
 }
