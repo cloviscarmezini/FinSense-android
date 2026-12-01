@@ -1176,8 +1176,8 @@ class FinancialDataStore(
                         seriesGroupId = seriesId,
                         installmentIndex = null,
                         installmentTotal = null,
-                        profileId = seed.profileId,
-                        targetProfileId = seed.targetProfileId,
+                        profileId = anchor.profileId,
+                        targetProfileId = anchor.targetProfileId,
                         createdAt = System.currentTimeMillis()
                     )
                     newTxs.add(created)
