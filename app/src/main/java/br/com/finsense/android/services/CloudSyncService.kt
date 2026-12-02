@@ -428,7 +428,7 @@ class CloudSyncService(
         }
 
         deltas.financialProfiles?.forEach { item ->
-            if (item.id !in pendingIds) upsertById(profiles, item) { it.id }
+            if (item.id !in pendingIds) upsertSyncedProfile(profiles, item, accounts, txs, provisions, quotas)
         }
         deltas.bankAccounts?.forEach { item ->
             if (item.id !in pendingIds) upsertById(accounts, item) { it.id }
@@ -502,7 +502,7 @@ class CloudSyncService(
             val isDelete = change.operation.equals("DELETE", ignoreCase = true)
             val data = change.resolvedData
             when (change.entityName) {
-                "financial_profiles" -> if (isDelete) profiles.removeAll { it.id == change.entityId } else data?.let { upsertById(profiles, FinancialProfile.fromJson(it)) { x -> x.id } }
+                "financial_profiles" -> if (isDelete) profiles.removeAll { it.id == change.entityId } else data?.let { upsertSyncedProfile(profiles, FinancialProfile.fromJson(it), accounts, txs, provisions, quotas) }
                 "bank_accounts" -> if (isDelete) accounts.removeAll { it.id == change.entityId } else data?.let { upsertById(accounts, BankAccount.fromJson(it)) { x -> x.id } }
                 "credit_cards" -> if (isDelete) cards.removeAll { it.id == change.entityId } else data?.let { upsertById(cards, CreditCard.fromJson(it)) { x -> x.id } }
                 "credit_card_invoices" -> if (isDelete) invoices.removeAll { it.id == change.entityId } else data?.let { upsertById(invoices, CreditCardInvoice.fromJson(it)) { x -> x.id } }
@@ -537,6 +537,48 @@ class CloudSyncService(
         val targetId = idSelector(item)
         val idx = list.indexOfFirst { idSelector(it) == targetId }
         if (idx >= 0) list[idx] = item else list.add(item)
+    }
+
+    private fun upsertSyncedProfile(
+        profiles: MutableList<FinancialProfile>,
+        item: FinancialProfile,
+        accounts: MutableList<BankAccount>,
+        txs: MutableList<FinancialTransaction>,
+        provisions: MutableList<CategoryProvision>,
+        quotas: MutableList<CategoryQuotaRule>
+    ) {
+        val idx = profiles.indexOfFirst { it.id == item.id }
+        if (idx >= 0) {
+            profiles[idx] = item
+            return
+        }
+        if (item.isMain) {
+            val localMainIdx = profiles.indexOfFirst { it.isMain }
+            if (localMainIdx >= 0) {
+                val oldMainId = profiles[localMainIdx].id
+                profiles[localMainIdx] = item
+                for (i in accounts.indices) {
+                    if (accounts[i].profileId == oldMainId) accounts[i] = accounts[i].copy(profileId = item.id)
+                }
+                for (i in txs.indices) {
+                    val tx = txs[i]
+                    if (tx.profileId == oldMainId || tx.targetProfileId == oldMainId) {
+                        txs[i] = tx.copy(
+                            profileId = if (tx.profileId == oldMainId) item.id else tx.profileId,
+                            targetProfileId = if (tx.targetProfileId == oldMainId) item.id else tx.targetProfileId
+                        )
+                    }
+                }
+                for (i in provisions.indices) {
+                    if (provisions[i].profileId == oldMainId) provisions[i] = provisions[i].copy(profileId = item.id)
+                }
+                for (i in quotas.indices) {
+                    if (quotas[i].profileId == oldMainId) quotas[i] = quotas[i].copy(profileId = item.id)
+                }
+                return
+            }
+        }
+        profiles.add(item)
     }
 
     private fun saveOutboxQueue() {

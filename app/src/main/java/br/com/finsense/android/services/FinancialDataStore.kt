@@ -1370,7 +1370,30 @@ class FinancialDataStore(
             createdMain
         }
 
+        val duplicateMainIds = profList.filter { it.isMain && it.id != main.id }.map { it.id }.toSet()
+        if (duplicateMainIds.isNotEmpty()) {
+            profList.removeAll { it.id in duplicateMainIds }
+            mutated = true
+        }
+
         val accList = _accounts.value.toMutableList()
+        if (duplicateMainIds.isNotEmpty()) {
+            for (i in accList.indices) {
+                if (accList[i].profileId in duplicateMainIds) accList[i] = accList[i].copy(profileId = main.id)
+            }
+            _transactions.value = _transactions.value.map { tx ->
+                tx.copy(
+                    profileId = if (tx.profileId in duplicateMainIds) main.id else tx.profileId,
+                    targetProfileId = if (tx.targetProfileId in duplicateMainIds) main.id else tx.targetProfileId
+                )
+            }
+            _provisions.value = _provisions.value.map { p ->
+                if (p.profileId in duplicateMainIds) p.copy(profileId = main.id) else p
+            }
+            _categoryQuotas.value = _categoryQuotas.value.map { q ->
+                if (q.profileId in duplicateMainIds) q.copy(profileId = main.id) else q
+            }
+        }
         for (i in profList.indices) {
             val p = profList[i]
             if (p.isMain) continue
