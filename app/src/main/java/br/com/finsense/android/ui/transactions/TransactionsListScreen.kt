@@ -988,6 +988,8 @@ private fun TransactionRowCard(
         borderColor = borderOverride,
         modifier = Modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(Color(0xFF141923))
             .alpha(if (isBulkSelectionMode && !isEligibleForBulk) 0.55f else 1f)
             .combinedClickable(
                 onClick = onTap,
