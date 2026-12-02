@@ -141,6 +141,7 @@ fun TransactionsListScreen(
             selectedAccountFilter = null
             selectedCreditCardFilter = null
             onlyNeedsReviewFilter = false
+            viewMode = TransactionsViewMode.COMPETENCE
         }
     }
 
@@ -151,12 +152,13 @@ fun TransactionsListScreen(
         }
     }
 
-    val activeFiltersCount = remember(selectedCategoryFilter, selectedAccountFilter, selectedCreditCardFilter, onlyNeedsReviewFilter) {
+    val activeFiltersCount = remember(selectedCategoryFilter, selectedAccountFilter, selectedCreditCardFilter, onlyNeedsReviewFilter, viewMode) {
         var c = 0
         if (selectedCategoryFilter != null) c++
         if (selectedAccountFilter != null) c++
         if (selectedCreditCardFilter != null) c++
         if (onlyNeedsReviewFilter) c++
+        if (viewMode != TransactionsViewMode.COMPETENCE) c++
         c
     }
 
@@ -387,18 +389,6 @@ fun TransactionsListScreen(
                             }
                         }
 
-                        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                            TransactionsViewMode.entries.forEachIndexed { idx, mode ->
-                                SegmentedButton(
-                                    selected = viewMode == mode,
-                                    onClick = { viewMode = mode },
-                                    shape = SegmentedButtonDefaults.itemShape(index = idx, count = TransactionsViewMode.entries.size)
-                                ) {
-                                    Text(mode.label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                            }
-                        }
-
                         ExtratoUtilityControlsRow(
                             sortOrder = sortOrder,
                             onSelectSort = { chosen ->
@@ -417,16 +407,6 @@ fun TransactionsListScreen(
                                 }
                             }
                         )
-
-                        if (store.activeCreditCards.isNotEmpty()) {
-                            InvoiceStatusStrip(
-                                store = store,
-                                selectedMonthMillis = selectedMonth,
-                                onSelectInvoice = { cardId, ymKey ->
-                                    creditCardShortcut = cardId to ymKey
-                                }
-                            )
-                        }
                     }
                 }
 
@@ -573,11 +553,13 @@ fun TransactionsListScreen(
             selectedAccountId = selectedAccountFilter,
             selectedCreditCardId = selectedCreditCardFilter,
             onlyNeedsReview = onlyNeedsReviewFilter,
-            onApply = { cat, acc, card, review ->
+            viewMode = viewMode,
+            onApply = { cat, acc, card, review, mode ->
                 selectedCategoryFilter = cat
                 selectedAccountFilter = acc
                 selectedCreditCardFilter = card
                 onlyNeedsReviewFilter = review
+                viewMode = mode
                 isFilterSheetPresented = false
             },
             onDismiss = { isFilterSheetPresented = false }
@@ -1388,7 +1370,8 @@ private fun ExtratoFiltersSheet(
     selectedAccountId: UUID?,
     selectedCreditCardId: UUID?,
     onlyNeedsReview: Boolean,
-    onApply: (UUID?, UUID?, UUID?, Boolean) -> Unit,
+    viewMode: TransactionsViewMode,
+    onApply: (UUID?, UUID?, UUID?, Boolean, TransactionsViewMode) -> Unit,
     onDismiss: () -> Unit
 ) {
     val categories by store.categories.collectAsState()
@@ -1399,6 +1382,7 @@ private fun ExtratoFiltersSheet(
     var accId by remember { mutableStateOf(selectedAccountId) }
     var cardId by remember { mutableStateOf(selectedCreditCardId) }
     var needsReview by remember { mutableStateOf(onlyNeedsReview) }
+    var selectedMode by remember { mutableStateOf(viewMode) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1412,8 +1396,23 @@ private fun ExtratoFiltersSheet(
         ) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text("Filtros do Extrato", color = LiquidColors.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                TextButton(onClick = { onApply(catId, accId, cardId, needsReview) }) {
+                TextButton(onClick = { onApply(catId, accId, cardId, needsReview, selectedMode) }) {
                     Text("Aplicar", color = LiquidColors.primaryBlue, fontWeight = FontWeight.Bold)
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Regime de Visualização", color = LiquidColors.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                    TransactionsViewMode.entries.forEachIndexed { idx, mode ->
+                        SegmentedButton(
+                            selected = selectedMode == mode,
+                            onClick = { selectedMode = mode },
+                            shape = SegmentedButtonDefaults.itemShape(index = idx, count = TransactionsViewMode.entries.size)
+                        ) {
+                            Text(mode.label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
                 }
             }
 
@@ -1447,8 +1446,8 @@ private fun ExtratoFiltersSheet(
 
             OutlinedButton(
                 onClick = {
-                    catId = null; accId = null; cardId = null; needsReview = false
-                    onApply(null, null, null, false)
+                    catId = null; accId = null; cardId = null; needsReview = false; selectedMode = TransactionsViewMode.COMPETENCE
+                    onApply(null, null, null, false, TransactionsViewMode.COMPETENCE)
                 },
                 modifier = Modifier.fillMaxWidth(),
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = LiquidColors.crimson)
@@ -1560,136 +1559,4 @@ private fun ConfirmInstallmentPaymentDialog(
             }
         }
     )
-}
-
-private data class InvoiceStripChipItem(
-    val key: String,
-    val card: CreditCard,
-    val yearMonthKey: Int,
-    val summary: CreditCardInvoiceSummary,
-    val isDueInSelectedMonth: Boolean,
-    val dueDayText: String
-)
-
-@Composable
-private fun InvoiceStatusStrip(
-    store: FinancialDataStore,
-    selectedMonthMillis: Long,
-    onSelectInvoice: (UUID, Int) -> Unit
-) {
-    val cards by store.creditCards.collectAsState()
-    val invoices by store.creditCardInvoices.collectAsState()
-    val transactions by store.transactions.collectAsState()
-
-    val chips = remember(selectedMonthMillis, cards, invoices, transactions) {
-        val ld = store.localDate(selectedMonthMillis)
-        val selYear = ld.year
-        val selMonth = ld.monthValue
-        val selYM = selYear * 100 + selMonth
-        val monthTxs = store.transactionsForMonth(selectedMonthMillis)
-        val fmt = DateTimeFormatter.ofPattern("dd/MM")
-
-        val items = mutableListOf<InvoiceStripChipItem>()
-        val seen = mutableSetOf<String>()
-
-        for (card in store.activeCreditCards) {
-            val dueSum = store.invoiceSummary(card.id, selYear, selMonth)
-            if (dueSum != null && (dueSum.totalAmount > 0.001 || dueSum.isPaid)) {
-                val key = "${card.id}_$selYM"
-                if (seen.add(key)) {
-                    items.add(
-                        InvoiceStripChipItem(
-                            key = key,
-                            card = card,
-                            yearMonthKey = selYM,
-                            summary = dueSum,
-                            isDueInSelectedMonth = true,
-                            dueDayText = Instant.ofEpochMilli(dueSum.dueDate).atZone(store.zone).toLocalDate().format(fmt)
-                        )
-                    )
-                }
-            }
-
-            val formingKeys = monthTxs.mapNotNull { tx ->
-                if (tx.isCreditCardExpense && tx.creditCardId == card.id) tx.creditCardInvoiceYearMonthKey else null
-            }.distinct().sorted()
-
-            for (ym in formingKeys) {
-                if (ym == selYM) continue
-                val key = "${card.id}_$ym"
-                if (!seen.add(key)) continue
-                val (y, m) = CreditCardEngine.yearMonthComponents(ym)
-                val formSum = store.invoiceSummary(card.id, y, m)
-                if (formSum != null && (formSum.totalAmount > 0.001 || formSum.isPaid)) {
-                    items.add(
-                        InvoiceStripChipItem(
-                            key = key,
-                            card = card,
-                            yearMonthKey = ym,
-                            summary = formSum,
-                            isDueInSelectedMonth = false,
-                            dueDayText = Instant.ofEpochMilli(formSum.dueDate).atZone(store.zone).toLocalDate().format(fmt)
-                        )
-                    )
-                }
-            }
-        }
-
-        items.sortedWith(
-            compareByDescending<InvoiceStripChipItem> { it.isDueInSelectedMonth }
-                .thenBy { it.yearMonthKey }
-                .thenBy { it.card.name }
-        )
-    }
-
-    if (chips.isEmpty()) return
-
-    LazyRow(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        items(chips, key = { it.key }) { item ->
-            val st = item.summary.status
-            val stLabel = when (st) {
-                CreditCardInvoiceStatus.PAID -> "Paga"
-                CreditCardInvoiceStatus.CLOSED -> "Fechada"
-                CreditCardInvoiceStatus.OPEN -> "Aberta"
-            }
-            val stColor = when (st) {
-                CreditCardInvoiceStatus.PAID -> Color(0xFF10B981)
-                CreditCardInvoiceStatus.CLOSED -> Color(0xFFF59E0B)
-                CreditCardInvoiceStatus.OPEN -> Color(0xFF94A3B8)
-            }
-            val icon = when (st) {
-                CreditCardInvoiceStatus.PAID -> Icons.Rounded.CheckCircle
-                CreditCardInvoiceStatus.CLOSED -> Icons.Rounded.ErrorOutline
-                CreditCardInvoiceStatus.OPEN -> Icons.Rounded.CreditCard
-            }
-
-            Row(
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(stColor.copy(alpha = 0.10f))
-                    .border(0.75.dp, stColor.copy(alpha = 0.26f), CircleShape)
-                    .clickable { onSelectInvoice(item.card.id, item.yearMonthKey) }
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
-            ) {
-                Icon(icon, contentDescription = null, tint = stColor, modifier = Modifier.size(12.dp))
-                Text(
-                    text = "${item.card.name} (Venc. ${item.dueDayText})",
-                    color = LiquidColors.textPrimary,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Text(
-                    text = "· $stLabel · ${AppFormatters.currency(item.summary.totalAmount)}",
-                    color = stColor,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium
-                )
-            }
-        }
-    }
 }
