@@ -81,6 +81,8 @@ FinSense-android (Mobile App)
 
 ### 2.1. Cartão de Crédito (Competência vs. Caixa)
 - **Regime de Competência:** Compras no cartão impactam o orçamento e as categorias na data da compra.
+- **Clareza Visual em Transações (`TransactionsListScreen`):**
+  - Badges explícitas de ciclo (`Fatura Mar/27 · Aberta` passiva em cinza-ardósia, `Fatura Fev/27 · Fechada` em âmbar, `Fatura Jan/27 · Paga ✓` em esmeralda), faixa `LazyRow` de *Status das Faturas* com atalho direto para `CreditCardsManagerScreen` na fatura selecionada e alternador `Competência` vs. `Caixa / Conferência`.
 - **Regime de Caixa:** Compras no cartão **não afetam** o saldo disponível da conta bancária no momento da compra. A saída real de dinheiro ocorre **exclusivamente quando a fatura é paga** (`isCreditCardInvoicePayment = true`).
 - **Alocação Inteligente de Faturas:**
   - Compras efetuadas a partir do melhor dia de compra (`bestPurchaseDay`) caem automaticamente na fatura do mês seguinte.
