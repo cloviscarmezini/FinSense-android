@@ -348,6 +348,7 @@ fun AccountEditorSheet(
 fun CreditCardsManagerScreen(
     store: FinancialDataStore,
     initialCardId: UUID? = null,
+    initialInvoiceKey: Int? = null,
     onBack: () -> Unit
 ) {
     val cards by store.creditCards.collectAsState()
@@ -357,7 +358,7 @@ fun CreditCardsManagerScreen(
     var selectedCardId by remember(initialCardId, cards) {
         mutableStateOf(initialCardId?.takeIf { id -> cards.any { it.id == id } } ?: cards.firstOrNull()?.id)
     }
-    var selectedYmKey by remember { mutableStateOf<Int?>(null) }
+    var selectedYmKey by remember(initialInvoiceKey) { mutableStateOf(initialInvoiceKey) }
     var showAddCardSheet by remember { mutableStateOf(false) }
     var editingCard by remember { mutableStateOf<CreditCard?>(null) }
     var showNewPurchaseForCard by remember { mutableStateOf<UUID?>(null) }
