@@ -109,6 +109,7 @@ FinSense-android (Mobile App)
 
 ### 2.4. Orçamentos, Tetos e Cotas
 - Gestão de provisões por categoria e cotas de itens/investimentos com escopos temporais (`.ONLY_THIS_MONTH`, `.FROM_THIS_MONTH_ONWARD`, `.ALL_OCCURRENCES` e `.THIS_AND_FUTURE_MONTHS`).
+- `calculateQuotaEnvelopes` contabiliza baixas vinculadas por `seriesRuleIds` com fallback para `linkedEntityID` quando `transactionOrigin == .QUOTA_ALLOCATION`, `redeemQuotaUnits` vincula explicitamente `profileId`, e `ProvisionsScreen` / `CategoryQuotasScreen` observam `activeProfileId` e `investments` nos hooks `remember`.
 
 ### 2.5. Sincronização Cloud Two-Way Manual & Offline-First
 - Persistência atômica offline-first em `financial_database.json` e fila de mutações `sync_outbox_queue.json`.

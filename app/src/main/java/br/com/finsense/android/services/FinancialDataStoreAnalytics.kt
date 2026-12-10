@@ -218,15 +218,20 @@ fun FinancialDataStore.calculateQuotaEnvelopes(monthReferenceMillis: Long): List
         val cat = category(active.categoryId)
             ?: CategoryItem(id = active.categoryId, name = "Categoria", type = TransactionType.EXPENSE)
 
+        val seriesRuleIds = rules.map { it.id }.toSet() + seriesId
         val linkedTxs = monthTxs.filter { tx ->
-            tx.linkedQuotaId == active.id ||
-                tx.linkedQuotaId == active.seriesId ||
+            if (tx.type != TransactionType.EXPENSE || tx.ignoreInConsolidated || tx.isCardInvoicePayment) {
+                return@filter false
+            }
+            val effectiveQuotaId = tx.linkedQuotaId
+                ?: if (tx.transactionOrigin == TransactionOrigin.QUOTA_ALLOCATION) tx.linkedEntityID else null
+            (effectiveQuotaId != null && effectiveQuotaId in seriesRuleIds) ||
                 (active.quotaType == QuotaType.INVESTMENT &&
                     active.linkedInvestmentId != null &&
                     tx.linkedInvestmentId == active.linkedInvestmentId &&
                     tx.transactionOrigin == TransactionOrigin.INVESTMENT_DEPOSIT)
         }
-        val consumedUnits = linkedTxs.sumOf { it.linkedQuotaUnits ?: 1 }
+        val consumedUnits = linkedTxs.sumOf { max(1, it.linkedQuotaUnits ?: 1) }
         val realized = linkedTxs.sumOf { it.cleanAmount }
         val totalPlanned = plannedQty.toDouble() * unitPrice
         val remainingUnits = max(0, plannedQty - consumedUnits)
@@ -512,6 +517,10 @@ fun FinancialDataStore.redeemQuotaUnits(
         return transactions.value.lastOrNull()
     }
 
+    val resolvedProfileId = activeCategoryQuotas.firstOrNull { it.id == env.ruleId || it.seriesId == env.seriesId }?.profileId
+        ?: account(accountId)?.profileId
+        ?: activeProfileId.value
+
     val tx = FinancialTransaction(
         name = if (safeUnits == 1) env.name else "${env.name} (${safeUnits}x)",
         details = "Baixa de cota • ${env.category.name}",
@@ -525,7 +534,8 @@ fun FinancialDataStore.redeemQuotaUnits(
         linkedQuotaUnits = safeUnits,
         linkedQuotaYearMonthKey = ymKey,
         transactionOrigin = TransactionOrigin.QUOTA_ALLOCATION,
-        linkedEntityID = env.seriesId
+        linkedEntityID = env.seriesId,
+        profileId = resolvedProfileId
     )
     setTransactionsInternal(transactions.value + tx)
     save()

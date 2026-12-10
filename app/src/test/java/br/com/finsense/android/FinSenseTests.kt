@@ -1127,4 +1127,107 @@ class FinSenseTests {
         store.toggleInvestmentIncludedInCalculations(inv.id)
         assertEquals(1000.0, store.accumulatedConsolidatedBalance(System.currentTimeMillis(), includeProjectedUnpaid = true), 0.01)
     }
+
+    @Test
+    fun testDesktopQuotaSyncPayloadAndLinkedEntityFallbackUpdatesEnvelope() {
+        val store = newStore()
+        val acc = store.createAccount(name = "Itaú", initialBalance = 1000.0)
+        val catId = store.categories.value.first { it.type == TransactionType.EXPENSE }.id
+        val dec2026 = makeDateMillis(2026, 12, 10)
+        val mainProfId = store.activeProfileId.value
+
+        val seriesId = UUID.randomUUID()
+        val ruleJson = org.json.JSONObject(
+            """
+            {
+              "id": "${seriesId}",
+              "series_id": "${seriesId}",
+              "category_id": "${catId}",
+              "name": "Galão de Água",
+              "icon_symbol": "drop.fill",
+              "year": 2026,
+              "month": 12,
+              "planned_quantity": 4,
+              "estimated_unit_price": 25.0,
+              "repeat_for_future_months": true,
+              "monthly_overrides": {
+                "202612": { "name": "Galão 20L", "planned_quantity": 5, "estimated_unit_price": 28.0 }
+              },
+              "quota_type": "expense",
+              "profile_id": "${mainProfId}"
+            }
+            """.trimIndent()
+        )
+        val rule = CategoryQuotaRule.fromJson(ruleJson)
+        assertEquals(5, rule.monthlyOverrides?.get(202612)?.plannedQuantity)
+
+        val deltaJson = org.json.JSONObject(
+            """
+            {
+              "category_quota_rules": [ $ruleJson ],
+              "financial_transactions": [
+                {
+                  "id": "${UUID.randomUUID()}",
+                  "account_id": "${acc.id}",
+                  "category_id": "${catId}",
+                  "name": "Galão 20L (2 un.)",
+                  "details": "Baixa desktop",
+                  "amount": 56.0,
+                  "date": "2026-12-10T15:30:45.123456+00:00",
+                  "type": "expense",
+                  "is_paid": true,
+                  "ignore_in_consolidated": false,
+                  "recurrence_mode": "single",
+                  "statement_occurrence_index": 1,
+                  "linked_quota_id": "${seriesId}",
+                  "linked_quota_units": 2,
+                  "linked_quota_year_month_key": 202612,
+                  "transaction_origin": "quotaAllocation",
+                  "linked_entity_id": "${seriesId}",
+                  "profile_id": "${mainProfId}"
+                },
+                {
+                  "id": "${UUID.randomUUID()}",
+                  "account_id": "${acc.id}",
+                  "category_id": "${catId}",
+                  "name": "Galão 20L (1 un.)",
+                  "details": "Baixa legada sem linked_quota_id",
+                  "amount": 28.0,
+                  "date": "2026-12-11T10:00:00.000000+00:00",
+                  "type": "expense",
+                  "is_paid": true,
+                  "ignore_in_consolidated": false,
+                  "recurrence_mode": "single",
+                  "statement_occurrence_index": 1,
+                  "linked_quota_id": null,
+                  "linked_quota_units": 1,
+                  "linked_quota_year_month_key": 202612,
+                  "transaction_origin": "quotaAllocation",
+                  "linked_entity_id": "${seriesId}",
+                  "profile_id": "${mainProfId}"
+                }
+              ]
+            }
+            """.trimIndent()
+        )
+        val deltas = SyncDeltasContainerDTO.fromJson(deltaJson)
+        store.applySyncedSnapshot(
+            accounts = store.accounts.value,
+            creditCards = store.creditCards.value,
+            creditCardInvoices = store.creditCardInvoices.value,
+            categories = store.categories.value,
+            transactions = deltas.financialTransactions.orEmpty(),
+            investments = store.investments.value,
+            debts = store.debts.value,
+            contracts = store.contracts.value,
+            amortizationPlans = store.amortizationPlans.value,
+            provisions = store.provisions.value,
+            categoryQuotas = deltas.categoryQuotaRules.orEmpty()
+        )
+
+        val env = store.calculateQuotaEnvelopes(dec2026).first { it.seriesId == seriesId }
+        assertEquals(3, env.consumedUnits)
+        assertEquals(84.0, env.realizedAmount, 0.01)
+        assertEquals(916.0, store.totalConsolidatedPatrimonyNow, 0.01)
+    }
 }

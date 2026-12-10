@@ -241,6 +241,8 @@ fun ProvisionsScreen(
     val quotas by store.categoryQuotas.collectAsState()
     val transactions by store.transactions.collectAsState()
     val categories by store.categories.collectAsState()
+    val investments by store.investments.collectAsState()
+    val activeProfileId by store.activeProfileId.collectAsState()
 
     var activeTab by remember { mutableStateOf(ProvisionsTab.CEILINGS) }
     var showMonthPicker by remember { mutableStateOf(false) }
@@ -251,8 +253,8 @@ fun ProvisionsScreen(
     var redeemQuotaTarget by remember { mutableStateOf<CategoryQuotaEnvelope?>(null) }
     var deleteQuotaTarget by remember { mutableStateOf<CategoryQuotaEnvelope?>(null) }
 
-    val provEnvelopes = remember(selectedMonth, provisions, transactions, categories) { store.provisionEnvelopes(selectedMonth) }
-    val quotaEnvelopes = remember(selectedMonth, quotas, transactions, categories) { store.calculateQuotaEnvelopes(selectedMonth) }
+    val provEnvelopes = remember(selectedMonth, provisions, transactions, categories, activeProfileId) { store.provisionEnvelopes(selectedMonth) }
+    val quotaEnvelopes = remember(selectedMonth, quotas, transactions, categories, investments, activeProfileId) { store.calculateQuotaEnvelopes(selectedMonth) }
     val totalBudgeted = provEnvelopes.sumOf { it.estimatedAmount } + quotaEnvelopes.sumOf { it.totalPlannedAmount }
     val totalConsumed = provEnvelopes.sumOf { it.realizedAmount } + quotaEnvelopes.sumOf { it.realizedAmount }
     val totalRemaining = provEnvelopes.sumOf { it.remainingProvision } + quotaEnvelopes.sumOf { it.remainingProvision }
@@ -427,6 +429,8 @@ fun CategoryQuotasScreen(
     val quotas by store.categoryQuotas.collectAsState()
     val transactions by store.transactions.collectAsState()
     val categories by store.categories.collectAsState()
+    val investments by store.investments.collectAsState()
+    val activeProfileId by store.activeProfileId.collectAsState()
 
     var showMonthPicker by remember { mutableStateOf(false) }
     var showQuotaSheet by remember { mutableStateOf(false) }
@@ -434,7 +438,7 @@ fun CategoryQuotasScreen(
     var redeemTarget by remember { mutableStateOf<CategoryQuotaEnvelope?>(null) }
     var deleteTarget by remember { mutableStateOf<CategoryQuotaEnvelope?>(null) }
 
-    val envelopes = remember(selectedMonth, quotas, transactions, categories) {
+    val envelopes = remember(selectedMonth, quotas, transactions, categories, investments, activeProfileId) {
         store.calculateQuotaEnvelopes(selectedMonth)
     }
 
