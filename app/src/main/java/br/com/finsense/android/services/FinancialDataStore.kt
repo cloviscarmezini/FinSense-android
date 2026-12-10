@@ -1024,6 +1024,7 @@ class FinancialDataStore(
             linkedProfileTransactionId = linkedProfileTransactionId
         )
 
+        invalidateComputedCaches()
         _transactions.value = _transactions.value + tx
         if (recurrenceMode == TransactionRecurrenceMode.RECURRING) {
             ensureRecurringTransactionsMaterialized(upToMillis = endOfYear(maxOf(date, _selectedMonth.value)))
@@ -1062,6 +1063,7 @@ class FinancialDataStore(
             next = next.copy(date = referenceNowMillis)
         }
 
+        invalidateComputedCaches()
         list[idx] = next
         _transactions.value = list
         if (next.linkedProfileTransactionId != null) {
@@ -1099,6 +1101,7 @@ class FinancialDataStore(
             date = nextDate,
             confirmedRealInterestCorrectionAmount = nextConfirmed
         )
+        invalidateComputedCaches()
         val list = _transactions.value.toMutableList()
         list[idx] = updated
         _transactions.value = list
@@ -1140,6 +1143,7 @@ class FinancialDataStore(
 
     fun deleteTransaction(id: UUID) {
         val target = _transactions.value.firstOrNull { it.id == id } ?: return
+        invalidateComputedCaches()
         revertLinkedEntities(target)
         _transactions.value = _transactions.value.filterNot { it.id == id }
         if (target.creditCardId != null && !target.isCardInvoicePayment && target.creditCardInvoiceYearMonthKey != null) {
@@ -1187,8 +1191,8 @@ class FinancialDataStore(
             }
         }
         if (newTxs.isNotEmpty()) {
-            _transactions.value = _transactions.value + newTxs
             invalidateComputedCaches()
+            _transactions.value = _transactions.value + newTxs
         }
     }
 
@@ -1275,15 +1279,27 @@ class FinancialDataStore(
     }
 
     // Mutable accessors for extension files
-    internal fun setTransactionsInternal(value: List<FinancialTransaction>) { _transactions.value = value }
+    internal fun setTransactionsInternal(value: List<FinancialTransaction>) {
+        invalidateComputedCaches()
+        _transactions.value = value
+    }
     internal fun setInvestmentsInternal(value: List<InvestmentItem>) { _investments.value = value }
     internal fun setDebtsInternal(value: List<DebtItem>) { _debts.value = value }
     internal fun setContractsInternal(value: List<CreditContract>) { _contracts.value = value }
     internal fun setAmortizationPlansInternal(value: List<AmortizationPlan>) { _amortizationPlans.value = value }
     internal fun setCreditCardInvoicesInternal(value: List<CreditCardInvoice>) { _creditCardInvoices.value = value }
-    internal fun setProvisionsInternal(value: List<CategoryProvision>) { _provisions.value = value }
-    internal fun setCategoryQuotasInternal(value: List<CategoryQuotaRule>) { _categoryQuotas.value = value }
-    internal fun setProfilesInternal(value: List<FinancialProfile>) { _profiles.value = value }
+    internal fun setProvisionsInternal(value: List<CategoryProvision>) {
+        invalidateComputedCaches()
+        _provisions.value = value
+    }
+    internal fun setCategoryQuotasInternal(value: List<CategoryQuotaRule>) {
+        invalidateComputedCaches()
+        _categoryQuotas.value = value
+    }
+    internal fun setProfilesInternal(value: List<FinancialProfile>) {
+        invalidateComputedCaches()
+        _profiles.value = value
+    }
 
     // MARK: - Perfis Financeiros Isolados & Repasse Bidirecional
 

@@ -162,17 +162,17 @@ fun TransactionsListScreen(
         c
     }
 
-    val summary = remember(selectedMonth, transactions, accounts, cards, provisions, quotas, plans, scenario) {
+    val summary = remember(selectedMonth, transactions, accounts, cards, provisions, quotas, plans, scenario, profiles, activeProfileId) {
         store.buildUnifiedFinancialKPISummary(selectedMonth, isAnnual = false)
     }
 
-    val intraAnalysis = remember(selectedMonth, transactions, accounts, provisions, quotas, plans, scenario) {
+    val intraAnalysis = remember(selectedMonth, transactions, accounts, provisions, quotas, plans, scenario, profiles, activeProfileId) {
         store.buildIntraMonthCashFlowAnalysis(selectedMonth)
     }
 
     val groupedDays = remember(
         selectedMonth, transactions, selectedFilter, viewMode, sortOrder,
-        selectedCategoryFilter, selectedAccountFilter, selectedCreditCardFilter, onlyNeedsReviewFilter, searchText, scenario, plans
+        selectedCategoryFilter, selectedAccountFilter, selectedCreditCardFilter, onlyNeedsReviewFilter, searchText, scenario, plans, profiles, activeProfileId
     ) {
         var list = store.transactionsForMonth(selectedMonth).filter { store.isTransactionVisibleInCurrentScenario(it) }
         list = when (selectedFilter) {

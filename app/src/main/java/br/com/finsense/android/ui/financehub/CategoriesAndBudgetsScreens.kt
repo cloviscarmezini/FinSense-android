@@ -237,6 +237,8 @@ fun ProvisionsScreen(
     onBack: () -> Unit
 ) {
     val selectedMonth by store.selectedMonth.collectAsState()
+    val profiles by store.profiles.collectAsState()
+    val activeProfileId by store.activeProfileId.collectAsState()
     val provisions by store.provisions.collectAsState()
     val quotas by store.categoryQuotas.collectAsState()
     val transactions by store.transactions.collectAsState()
@@ -251,8 +253,8 @@ fun ProvisionsScreen(
     var redeemQuotaTarget by remember { mutableStateOf<CategoryQuotaEnvelope?>(null) }
     var deleteQuotaTarget by remember { mutableStateOf<CategoryQuotaEnvelope?>(null) }
 
-    val provEnvelopes = remember(selectedMonth, provisions, transactions, categories) { store.provisionEnvelopes(selectedMonth) }
-    val quotaEnvelopes = remember(selectedMonth, quotas, transactions, categories) { store.calculateQuotaEnvelopes(selectedMonth) }
+    val provEnvelopes = remember(selectedMonth, provisions, transactions, categories, profiles, activeProfileId) { store.provisionEnvelopes(selectedMonth) }
+    val quotaEnvelopes = remember(selectedMonth, quotas, transactions, categories, profiles, activeProfileId) { store.calculateQuotaEnvelopes(selectedMonth) }
     val totalBudgeted = provEnvelopes.sumOf { it.estimatedAmount } + quotaEnvelopes.sumOf { it.totalPlannedAmount }
     val totalConsumed = provEnvelopes.sumOf { it.realizedAmount } + quotaEnvelopes.sumOf { it.realizedAmount }
     val totalRemaining = provEnvelopes.sumOf { it.remainingProvision } + quotaEnvelopes.sumOf { it.remainingProvision }
@@ -424,6 +426,8 @@ fun CategoryQuotasScreen(
     onBack: () -> Unit
 ) {
     val selectedMonth by store.selectedMonth.collectAsState()
+    val profiles by store.profiles.collectAsState()
+    val activeProfileId by store.activeProfileId.collectAsState()
     val quotas by store.categoryQuotas.collectAsState()
     val transactions by store.transactions.collectAsState()
     val categories by store.categories.collectAsState()
@@ -434,7 +438,7 @@ fun CategoryQuotasScreen(
     var redeemTarget by remember { mutableStateOf<CategoryQuotaEnvelope?>(null) }
     var deleteTarget by remember { mutableStateOf<CategoryQuotaEnvelope?>(null) }
 
-    val envelopes = remember(selectedMonth, quotas, transactions, categories) {
+    val envelopes = remember(selectedMonth, quotas, transactions, categories, profiles, activeProfileId) {
         store.calculateQuotaEnvelopes(selectedMonth)
     }
 
@@ -808,14 +812,23 @@ private fun RedeemQuotaSheet(
     envelope: CategoryQuotaEnvelope,
     onDismiss: () -> Unit
 ) {
-    val accounts by store.accounts.collectAsState()
+    val profiles by store.profiles.collectAsState()
+    val activeProfileId by store.activeProfileId.collectAsState()
+    val allAccounts by store.accounts.collectAsState()
+    val accounts = remember(allAccounts, profiles, activeProfileId) { store.activeAccounts }
+    val selectedMonth by store.selectedMonth.collectAsState()
     val isInv = envelope.quotaType == QuotaType.INVESTMENT
-    var units by remember { mutableIntStateOf(1) }
+    var units by remember(envelope.id) { mutableIntStateOf(1) }
     val initialPrice = if (isInv) max(0.01, envelope.remainingProvision.takeIf { it > 0 } ?: envelope.estimatedUnitPrice) else envelope.estimatedUnitPrice
-    var totalText by remember { mutableStateOf(AppFormatters.currency(initialPrice)) }
-    var accountId by remember { mutableStateOf(accounts.firstOrNull()?.id) }
+    var totalText by remember(envelope.id) { mutableStateOf(AppFormatters.currency(initialPrice)) }
+    var accountId by remember(envelope.id, accounts) { mutableStateOf(accounts.firstOrNull()?.id) }
 
     val parsedTotal = AppFormatters.parseAmount(totalText) ?: initialPrice
+    val effectiveRedeemDate = if (store.yearMonthKey(store.effectiveCurrentDateMillis) == store.yearMonthKey(selectedMonth)) {
+        store.effectiveCurrentDateMillis
+    } else {
+        selectedMonth
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -863,7 +876,7 @@ private fun RedeemQuotaSheet(
                 onClick = {
                     accountId?.let { accId ->
                         val unitOverride = parsedTotal / units.toDouble()
-                        store.redeemQuotaUnits(envelope.ruleId, units, accId, store.selectedMonth.value, unitOverride)
+                        store.redeemQuotaUnits(envelope.ruleId, units, accId, effectiveRedeemDate, unitOverride)
                     }
                     onDismiss()
                 }

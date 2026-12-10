@@ -69,7 +69,7 @@ FinSense-android (Mobile App)
 │       │           ├── financehub/          # FinanceHubScreen, AccountsAndCardsScreens, CategoriesAndBudgetsScreens, InvestmentsAndDebtsScreens, CreditContractsScreen
 │       │           └── settings/SettingsScreens.kt # Settings, Auth, CloudSync, WalletPaySetup & Reset
 │       └── test/java/br/com/finsense/android/
-│           └── FinSenseTests.kt             # Suíte automatizada de 25 testes unitários (paridade iOS + parser)
+│           └── FinSenseTests.kt             # Suíte automatizada de 29 testes unitários (paridade iOS + parser)
 ├── gradle/libs.versions.toml                # Catálogo centralizado de dependências Android/Kotlin
 ├── scripts/distribute.sh                    # Automação de build Release e assinatura APK em dist/
 └── build.gradle.kts
@@ -109,6 +109,7 @@ FinSense-android (Mobile App)
 
 ### 2.4. Orçamentos, Tetos e Cotas
 - Gestão de provisões por categoria e cotas de itens/investimentos com escopos temporais (`.ONLY_THIS_MONTH`, `.FROM_THIS_MONTH_ONWARD`, `.ALL_OCCURRENCES` e `.THIS_AND_FUTURE_MONTHS`).
+- Baixa de cotas (`redeemQuotaUnits`) gera lançamento real via `createTransaction(...)` preservando `profileId`, `linkedQuotaId`, `linkedQuotaUnits` e `linkedQuotaYearMonthKey` do mês de baixa, com invalidação imediata de cache para atualizar saldo, extrato e card de cota.
 
 ### 2.5. Sincronização Cloud Two-Way Manual & Offline-First
 - Persistência atômica offline-first em `financial_database.json` e fila de mutações `sync_outbox_queue.json`.

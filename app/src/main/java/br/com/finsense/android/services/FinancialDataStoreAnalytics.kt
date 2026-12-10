@@ -194,7 +194,7 @@ fun FinancialDataStore.deleteCategoryProvision(
 fun FinancialDataStore.calculateQuotaEnvelopes(monthReferenceMillis: Long): List<CategoryQuotaEnvelope> {
     val ld = localDate(monthReferenceMillis)
     val ymKey = ld.year * 100 + ld.monthValue
-    val monthTxs = transactionsForMonth(monthReferenceMillis)
+    val activeTxs = activeTransactions
     val bySeries = activeCategoryQuotas.groupBy { it.seriesId }
     val result = mutableListOf<CategoryQuotaEnvelope>()
 
@@ -218,13 +218,23 @@ fun FinancialDataStore.calculateQuotaEnvelopes(monthReferenceMillis: Long): List
         val cat = category(active.categoryId)
             ?: CategoryItem(id = active.categoryId, name = "Categoria", type = TransactionType.EXPENSE)
 
-        val linkedTxs = monthTxs.filter { tx ->
-            tx.linkedQuotaId == active.id ||
-                tx.linkedQuotaId == active.seriesId ||
-                (active.quotaType == QuotaType.INVESTMENT &&
-                    active.linkedInvestmentId != null &&
-                    tx.linkedInvestmentId == active.linkedInvestmentId &&
-                    tx.transactionOrigin == TransactionOrigin.INVESTMENT_DEPOSIT)
+        val linkedTxs = activeTxs.filter { tx ->
+            if (tx.ignoreInConsolidated || tx.isCardInvoicePayment || tx.type != TransactionType.EXPENSE) {
+                return@filter false
+            }
+            if (tx.linkedQuotaId == active.id || tx.linkedQuotaId == active.seriesId) {
+                val explicitMonthKey = tx.linkedQuotaYearMonthKey
+                return@filter if (explicitMonthKey != null) {
+                    explicitMonthKey == ymKey
+                } else {
+                    isInMonth(tx.date, monthReferenceMillis)
+                }
+            }
+            active.quotaType == QuotaType.INVESTMENT &&
+                active.linkedInvestmentId != null &&
+                tx.linkedInvestmentId == active.linkedInvestmentId &&
+                tx.transactionOrigin == TransactionOrigin.INVESTMENT_DEPOSIT &&
+                isInMonth(tx.date, monthReferenceMillis)
         }
         val consumedUnits = linkedTxs.sumOf { it.linkedQuotaUnits ?: 1 }
         val realized = linkedTxs.sumOf { it.cleanAmount }
@@ -383,7 +393,8 @@ fun FinancialDataStore.saveCategoryQuota(
                     estimatedUnitPrice = max(0.0, estimatedUnitPrice),
                     repeatForFutureMonths = repeatForFutureMonths,
                     quotaType = quotaType,
-                    linkedInvestmentId = linkedInvestmentId
+                    linkedInvestmentId = linkedInvestmentId,
+                    profileId = list.firstOrNull { it.seriesId == seriesId }?.profileId ?: activeProfileId.value
                 ).also { list.add(it) }
             }
             setCategoryQuotasInternal(list)
@@ -512,7 +523,11 @@ fun FinancialDataStore.redeemQuotaUnits(
         return transactions.value.lastOrNull()
     }
 
-    val tx = FinancialTransaction(
+    val ruleProfileId = activeCategoryQuotas.firstOrNull {
+        it.id == env.ruleId || it.seriesId == env.seriesId
+    }?.profileId ?: account(accountId)?.profileId ?: activeProfileId.value
+
+    return createTransaction(
         name = if (safeUnits == 1) env.name else "${env.name} (${safeUnits}x)",
         details = "Baixa de cota • ${env.category.name}",
         amount = totalAmount,
@@ -521,16 +536,12 @@ fun FinancialDataStore.redeemQuotaUnits(
         isPaid = true,
         categoryId = env.category.id,
         accountId = accountId,
+        transactionOrigin = TransactionOrigin.QUOTA_ALLOCATION,
         linkedQuotaId = env.seriesId,
         linkedQuotaUnits = safeUnits,
         linkedQuotaYearMonthKey = ymKey,
-        transactionOrigin = TransactionOrigin.QUOTA_ALLOCATION,
-        linkedEntityID = env.seriesId
+        profileId = ruleProfileId
     )
-    setTransactionsInternal(transactions.value + tx)
-    save()
-    cloudSyncService?.recordLocalMutation("financial_transactions", tx.id, SyncOperation.UPSERT, tx.toJson(false))
-    return tx
 }
 
 fun FinancialDataStore.totalCategoryProvisionsRemaining(monthReferenceMillis: Long, referenceNowMillis: Long = effectiveCurrentDateMillis): Double {

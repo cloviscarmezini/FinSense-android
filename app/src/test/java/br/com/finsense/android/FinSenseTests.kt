@@ -697,7 +697,7 @@ class FinSenseTests {
         assertTrue(store.investments.value.first { it.id == inv.id }.showInConsolidated)
         assertTrue(store.transactions.value.first { it.id == futureTx.id }.ignoreInConsolidated)
 
-        store.toggleInvestmentConsolidated(inv.id)
+        store.toggleInvestmentIncludedInCalculations(inv.id)
         assertFalse(store.transactions.value.first { it.id == futureTx.id }.ignoreInConsolidated)
 
         store.deleteTransaction(futureTx.id)
@@ -1126,5 +1126,114 @@ class FinSenseTests {
 
         store.toggleInvestmentIncludedInCalculations(inv.id)
         assertEquals(1000.0, store.accumulatedConsolidatedBalance(System.currentTimeMillis(), includeProjectedUnpaid = true), 0.01)
+    }
+
+    @Test
+    fun testSpecificItemQuotaRedemptionUpdatesCacheCardExtratoAndSyncPayload() {
+        val store = newStore()
+        val sync = CloudSyncService(outboxFile = outboxFile, storage = storage, store = store)
+        val auth = AuthService(storage = storage, enableBackgroundLoop = false)
+        sync.authService = auth
+        sync.isEnabled = true
+        store.cloudSyncService = sync
+
+        val acc = store.createAccount(name = "Conta Principal", initialBalance = 1000.0)
+        val expCatId = store.categories.value.first { it.type == TransactionType.EXPENSE }.id
+        val novMillis = makeDateMillis(2026, 11, 10)
+        val decMillis = makeDateMillis(2026, 12, 10)
+
+        // Cota criada em Novembro com repetição automática para Dezembro
+        store.createQuota(
+            name = "Botijão de Gás",
+            categoryId = expCatId,
+            plannedQuantity = 2,
+            estimatedUnitPrice = 120.0,
+            year = 2026,
+            month = 11,
+            repeatForFutureMonths = true
+        )
+
+        // Popula cache de transações do mês de Dezembro antes da baixa
+        assertTrue(store.transactionsForMonth(decMillis).isEmpty())
+        val envDecBefore = store.calculateQuotaEnvelopes(decMillis).first()
+        assertEquals(0, envDecBefore.consumedUnits)
+
+        // Dá baixa em 1 unidade em Dezembro
+        val tx = store.redeemQuotaUnits(
+            quotaId = envDecBefore.ruleId,
+            units = 1,
+            accountId = acc.id,
+            dateMillis = decMillis
+        )
+        assertNotNull(tx)
+        assertEquals(202612, tx!!.linkedQuotaYearMonthKey)
+        assertEquals(store.activeProfileId.value, tx.profileId)
+
+        // Cache invalidado imediatamente: Extrato + Card da cota + Saldo devem refletir na hora
+        assertEquals(880.0, store.accountBalance(acc.id), 0.01)
+        val decTxs = store.transactionsForMonth(decMillis)
+        assertEquals(1, decTxs.size)
+        assertEquals(tx.id, decTxs.first().id)
+
+        val envDecAfter = store.calculateQuotaEnvelopes(decMillis).first()
+        assertEquals(1, envDecAfter.consumedUnits)
+        assertEquals(120.0, envDecAfter.realizedAmount, 0.01)
+        assertEquals(120.0, envDecAfter.remainingProvision, 0.01)
+
+        // Round-trip snake_case da API preserva vínculo de cota, competência e perfil
+        val snakeJson = JsonUtils.toSnakeCaseJson(tx.toJson(false)) as JSONObject
+        assertEquals(envDecBefore.seriesId.toString(), snakeJson.getString("linked_quota_id"))
+        assertEquals(1, snakeJson.getInt("linked_quota_units"))
+        assertEquals(202612, snakeJson.getInt("linked_quota_year_month_key"))
+        val decoded = FinancialTransaction.fromJson(snakeJson)
+        assertEquals(tx.id, decoded.id)
+        assertEquals(tx.linkedQuotaId, decoded.linkedQuotaId)
+        assertEquals(tx.linkedQuotaYearMonthKey, decoded.linkedQuotaYearMonthKey)
+        assertEquals(tx.profileId, decoded.profileId)
+    }
+
+    @Test
+    fun testSecondaryProfileQuotaRedemptionPreservesProfileIdAndUpdatesEnvelope() {
+        val store = newStore()
+        val secondary = store.createSecondaryProfile("Empresa")
+        store.switchActiveProfile(secondary.id)
+        val wallet = store.internalWalletAccount(secondary.id)!!
+        store.updateAccount(wallet.copy(initialBalance = 2000.0))
+
+        val expCatId = store.categories.value.first { it.type == TransactionType.EXPENSE }.id
+        val decMillis = makeDateMillis(2026, 12, 10)
+        store.setSelectedMonth(decMillis)
+
+        store.createQuota(
+            name = "Água Escritório",
+            categoryId = expCatId,
+            plannedQuantity = 4,
+            estimatedUnitPrice = 25.0,
+            year = 2026,
+            month = 12,
+            repeatForFutureMonths = true
+        )
+
+        val envBefore = store.calculateQuotaEnvelopes(decMillis).first()
+        val redeemed = store.redeemQuotaUnits(
+            quotaId = envBefore.ruleId,
+            units = 2,
+            accountId = wallet.id,
+            dateMillis = decMillis
+        )
+        assertNotNull(redeemed)
+        assertEquals(secondary.id, redeemed!!.profileId)
+
+        assertEquals(1950.0, store.accountBalance(wallet.id), 0.01)
+        assertEquals(1, store.transactionsForMonth(decMillis).size)
+        val envAfter = store.calculateQuotaEnvelopes(decMillis).first()
+        assertEquals(2, envAfter.consumedUnits)
+        assertEquals(2, envAfter.pendingUnits)
+
+        store.flushPersistenceToDisk()
+        val reloaded = newStore()
+        reloaded.switchActiveProfile(secondary.id)
+        assertEquals(1, reloaded.transactionsForMonth(decMillis).size)
+        assertEquals(2, reloaded.calculateQuotaEnvelopes(decMillis).first().consumedUnits)
     }
 }

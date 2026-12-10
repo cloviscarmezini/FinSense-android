@@ -86,8 +86,14 @@ enum class TransactionOrigin(val rawValue: String) {
     PROFILE_TRANSFER("profileTransfer");
 
     companion object {
-        fun fromRaw(raw: String?): TransactionOrigin? =
-            entries.firstOrNull { it.rawValue == raw }
+        fun fromRaw(raw: String?): TransactionOrigin? {
+            if (raw.isNullOrBlank()) return null
+            val trimmed = raw.trim()
+            return entries.firstOrNull {
+                it.rawValue.equals(trimmed, ignoreCase = true) ||
+                    JsonUtils.camelToSnake(it.rawValue).equals(trimmed, ignoreCase = true)
+            }
+        }
     }
 }
 
