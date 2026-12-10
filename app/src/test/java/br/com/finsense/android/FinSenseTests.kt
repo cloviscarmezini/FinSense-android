@@ -1211,12 +1211,44 @@ class FinSenseTests {
             """.trimIndent()
         )
         val deltas = SyncDeltasContainerDTO.fromJson(deltaJson)
+        val orphanSyncedTx = FinancialTransaction(
+            name = "Galão 20L (2 un.)",
+            details = "Baixa de cota específica: 2 un. × R$ 28,00",
+            amount = 56.0,
+            date = dec2026,
+            type = TransactionType.EXPENSE,
+            isPaid = true,
+            categoryId = catId,
+            accountId = acc.id,
+            linkedQuotaId = null,
+            linkedQuotaUnits = null,
+            linkedQuotaYearMonthKey = 202612,
+            transactionOrigin = TransactionOrigin.STANDARD,
+            linkedEntityID = null,
+            profileId = mainProfId
+        )
+        val regularExpenseSameName = FinancialTransaction(
+            name = "Galão 20L",
+            details = "Compra avulsa",
+            amount = 28.0,
+            date = dec2026,
+            type = TransactionType.EXPENSE,
+            isPaid = true,
+            categoryId = catId,
+            accountId = acc.id,
+            linkedQuotaId = null,
+            linkedQuotaUnits = null,
+            linkedQuotaYearMonthKey = null,
+            transactionOrigin = TransactionOrigin.STANDARD,
+            linkedEntityID = null,
+            profileId = mainProfId
+        )
         store.applySyncedSnapshot(
             accounts = store.accounts.value,
             creditCards = store.creditCards.value,
             creditCardInvoices = store.creditCardInvoices.value,
             categories = store.categories.value,
-            transactions = deltas.financialTransactions.orEmpty(),
+            transactions = deltas.financialTransactions.orEmpty() + orphanSyncedTx + regularExpenseSameName,
             investments = store.investments.value,
             debts = store.debts.value,
             contracts = store.contracts.value,
@@ -1226,8 +1258,8 @@ class FinSenseTests {
         )
 
         val env = store.calculateQuotaEnvelopes(dec2026).first { it.seriesId == seriesId }
-        assertEquals(3, env.consumedUnits)
-        assertEquals(84.0, env.realizedAmount, 0.01)
-        assertEquals(916.0, store.totalConsolidatedPatrimonyNow, 0.01)
+        assertEquals(5, env.consumedUnits)
+        assertEquals(140.0, env.realizedAmount, 0.01)
+        assertEquals(832.0, store.totalConsolidatedPatrimonyNow, 0.01)
     }
 }

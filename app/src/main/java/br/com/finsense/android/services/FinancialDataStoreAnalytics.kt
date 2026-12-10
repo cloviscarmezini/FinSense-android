@@ -5,6 +5,7 @@ import br.com.finsense.android.models.*
 import java.time.Instant
 import java.time.LocalDate
 import java.time.YearMonth
+import java.util.Locale
 import java.util.UUID
 import kotlin.math.abs
 import kotlin.math.max
@@ -191,13 +192,56 @@ fun FinancialDataStore.deleteCategoryProvision(
     }
 }
 
+private fun normalizedQuotaText(text: String): String {
+    val decomposed = java.text.Normalizer.normalize(text, java.text.Normalizer.Form.NFD)
+    return decomposed.replace("\\p{Mn}+".toRegex(), "").lowercase(Locale("pt", "BR")).trim()
+}
+
+private val QUOTA_TITLE_UNITS_REGEX = Regex("^(.*?)\\s*\\((\\d+)\\s*(?:un\\.?|x)\\)$")
+
+private fun parseQuotaTitleAndUnits(txName: String): Pair<String, Int?> {
+    var normalized = normalizedQuotaText(txName)
+    if (normalized.startsWith("aporte:")) {
+        normalized = normalized.removePrefix("aporte:").trim()
+    }
+    val match = QUOTA_TITLE_UNITS_REGEX.matchEntire(normalized) ?: return normalized to null
+    val base = match.groupValues[1].trim().ifEmpty { normalized }
+    val units = match.groupValues[2].toIntOrNull()
+    return base to units
+}
+
+private fun isQuotaRedemptionCandidate(tx: FinancialTransaction): Boolean {
+    if (tx.linkedQuotaId != null ||
+        tx.linkedQuotaUnits != null ||
+        tx.linkedQuotaYearMonthKey != null ||
+        tx.transactionOrigin == TransactionOrigin.QUOTA_ALLOCATION
+    ) {
+        return true
+    }
+    val normalizedDetails = normalizedQuotaText(tx.details)
+    return normalizedDetails.startsWith("baixa de cota") ||
+        normalizedDetails.startsWith("aporte via planejamento de investimento")
+}
+
+private data class ResolvedQuotaDescriptor(
+    val seriesId: UUID,
+    val active: CategoryQuotaRule,
+    val seriesRuleIds: Set<UUID>,
+    val name: String,
+    val normalizedName: String,
+    val plannedQty: Int,
+    val unitPrice: Double
+)
+
 fun FinancialDataStore.calculateQuotaEnvelopes(monthReferenceMillis: Long): List<CategoryQuotaEnvelope> {
     val ld = localDate(monthReferenceMillis)
     val ymKey = ld.year * 100 + ld.monthValue
-    val monthTxs = transactionsForMonth(monthReferenceMillis)
+    val monthExpenses = transactionsForMonth(monthReferenceMillis).filter {
+        it.type == TransactionType.EXPENSE && !it.ignoreInConsolidated && !it.isCardInvoicePayment
+    }
     val bySeries = activeCategoryQuotas.groupBy { it.seriesId }
-    val result = mutableListOf<CategoryQuotaEnvelope>()
 
+    val descriptors = mutableListOf<ResolvedQuotaDescriptor>()
     for ((seriesId, rules) in bySeries) {
         val exact = rules.firstOrNull { it.yearMonthKey == ymKey && !(it.excludedYearMonthKeys?.contains(ymKey) ?: false) }
         val inherited = if (exact == null) {
@@ -215,30 +259,77 @@ fun FinancialDataStore.calculateQuotaEnvelopes(monthReferenceMillis: Long): List
         val name = ov?.name ?: active.name
         if (plannedQty <= 0 || unitPrice <= 0.0) continue
 
+        descriptors.add(
+            ResolvedQuotaDescriptor(
+                seriesId = seriesId,
+                active = active,
+                seriesRuleIds = rules.map { it.id }.toSet() + seriesId,
+                name = name,
+                normalizedName = normalizedQuotaText(name),
+                plannedQty = plannedQty,
+                unitPrice = unitPrice
+            )
+        )
+    }
+
+    val matchedByIdx = Array(descriptors.size) { mutableListOf<FinancialTransaction>() }
+    val claimedTxIds = mutableSetOf<UUID>()
+
+    // Pass 1: Match exato por UUID da cota/série ou aporte em investimento
+    for (idx in descriptors.indices) {
+        val desc = descriptors[idx]
+        for (tx in monthExpenses) {
+            if (tx.id in claimedTxIds) continue
+            val effectiveQuotaId = tx.linkedQuotaId
+                ?: if (isQuotaRedemptionCandidate(tx)) tx.linkedEntityID else null
+            val matchedById = effectiveQuotaId != null && effectiveQuotaId in desc.seriesRuleIds
+            val matchedByInv = desc.active.quotaType == QuotaType.INVESTMENT &&
+                desc.active.linkedInvestmentId != null &&
+                tx.linkedInvestmentId == desc.active.linkedInvestmentId &&
+                tx.transactionOrigin == TransactionOrigin.INVESTMENT_DEPOSIT
+            if (matchedById || matchedByInv) {
+                matchedByIdx[idx].add(tx)
+                claimedTxIds.add(tx.id)
+            }
+        }
+    }
+
+    // Pass 2: Fallback para baixas sincronizadas do Desktop cujo linked_quota_id foi perdido/divergiu no servidor
+    for (tx in monthExpenses) {
+        if (tx.id in claimedTxIds || !isQuotaRedemptionCandidate(tx)) continue
+        val (baseName, _) = parseQuotaTitleAndUnits(tx.name)
+        if (baseName.isEmpty()) continue
+        val nameMatches = descriptors.indices.filter { descriptors[it].normalizedName == baseName }
+        val chosenIdx = when {
+            nameMatches.size == 1 -> nameMatches[0]
+            nameMatches.size > 1 -> nameMatches.firstOrNull { descriptors[it].active.categoryId == tx.categoryId } ?: nameMatches.first()
+            else -> null
+        }
+        if (chosenIdx != null) {
+            matchedByIdx[chosenIdx].add(tx)
+            claimedTxIds.add(tx.id)
+        }
+    }
+
+    val result = mutableListOf<CategoryQuotaEnvelope>()
+    for (idx in descriptors.indices) {
+        val desc = descriptors[idx]
+        val active = desc.active
         val cat = category(active.categoryId)
             ?: CategoryItem(id = active.categoryId, name = "Categoria", type = TransactionType.EXPENSE)
 
-        val seriesRuleIds = rules.map { it.id }.toSet() + seriesId
-        val linkedTxs = monthTxs.filter { tx ->
-            if (tx.type != TransactionType.EXPENSE || tx.ignoreInConsolidated || tx.isCardInvoicePayment) {
-                return@filter false
-            }
-            val effectiveQuotaId = tx.linkedQuotaId
-                ?: if (tx.transactionOrigin == TransactionOrigin.QUOTA_ALLOCATION) tx.linkedEntityID else null
-            (effectiveQuotaId != null && effectiveQuotaId in seriesRuleIds) ||
-                (active.quotaType == QuotaType.INVESTMENT &&
-                    active.linkedInvestmentId != null &&
-                    tx.linkedInvestmentId == active.linkedInvestmentId &&
-                    tx.transactionOrigin == TransactionOrigin.INVESTMENT_DEPOSIT)
+        val linkedTxs = matchedByIdx[idx]
+        val consumedUnits = linkedTxs.sumOf { tx ->
+            val units = tx.linkedQuotaUnits ?: parseQuotaTitleAndUnits(tx.name).second ?: 1
+            max(1, units)
         }
-        val consumedUnits = linkedTxs.sumOf { max(1, it.linkedQuotaUnits ?: 1) }
         val realized = linkedTxs.sumOf { it.cleanAmount }
-        val totalPlanned = plannedQty.toDouble() * unitPrice
-        val remainingUnits = max(0, plannedQty - consumedUnits)
+        val totalPlanned = desc.plannedQty.toDouble() * desc.unitPrice
+        val remainingUnits = max(0, desc.plannedQty - consumedUnits)
         val remainingProv = if (active.quotaType == QuotaType.INVESTMENT) {
             max(0.0, totalPlanned - realized)
         } else {
-            remainingUnits.toDouble() * unitPrice
+            remainingUnits.toDouble() * desc.unitPrice
         }
         val exceeded = max(0.0, realized - totalPlanned)
         val ratio = if (totalPlanned > 0.0) realized / totalPlanned else 0.0
@@ -246,16 +337,16 @@ fun FinancialDataStore.calculateQuotaEnvelopes(monthReferenceMillis: Long): List
 
         result.add(
             CategoryQuotaEnvelope(
-                id = UUID.nameUUIDFromBytes("${seriesId}_$ymKey".toByteArray()),
+                id = UUID.nameUUIDFromBytes("${desc.seriesId}_$ymKey".toByteArray()),
                 ruleId = active.id,
-                seriesId = seriesId,
-                name = name,
+                seriesId = desc.seriesId,
+                name = desc.name,
                 iconSymbol = active.iconSymbol,
                 category = cat,
                 year = ld.year,
                 month = ld.monthValue,
-                plannedQuantity = plannedQty,
-                estimatedUnitPrice = unitPrice,
+                plannedQuantity = desc.plannedQty,
+                estimatedUnitPrice = desc.unitPrice,
                 totalPlannedAmount = totalPlanned,
                 consumedUnits = consumedUnits,
                 realizedAmount = realized,
