@@ -140,8 +140,7 @@ fun FinancialDataStore.recordInvestmentMovement(
         ignoreInConsolidated = ignoreInConsol,
         linkedInvestmentId = inv.id,
         transactionOrigin = txOrigin,
-        linkedEntityID = inv.id,
-        profileId = account(sourceAccountId)?.profileId ?: activeProfileId.value
+        linkedEntityID = inv.id
     )
     setTransactionsInternal(transactions.value + tx)
 

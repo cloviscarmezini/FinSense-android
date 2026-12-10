@@ -267,7 +267,7 @@ data class InvestmentItem(
     val investmentAccountId: UUID,
     val balance: Double = 0.0,
     val showInConsolidated: Boolean = true,
-    val includeInCalculations: Boolean = showInConsolidated,
+    val includeInCalculations: Boolean = true,
     val iconSymbol: String = "chart.line.uptrend.xyaxis",
     val colorHex: String = "#10B981",
     val notes: String = "",
