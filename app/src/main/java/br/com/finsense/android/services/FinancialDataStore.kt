@@ -1248,7 +1248,7 @@ class FinancialDataStore(
 
         future.forEachIndexed { idx, item ->
             val newYM = if (idx < advanceCount) {
-                CreditCardEngine.YearMonthKey(targetYear, targetMonth, toInvoiceKey)
+                YearMonthKey(targetYear, targetMonth, toInvoiceKey)
             } else {
                 val offset = (idx - advanceCount) + 1
                 CreditCardEngine.addMonths(offset, targetYear, targetMonth)

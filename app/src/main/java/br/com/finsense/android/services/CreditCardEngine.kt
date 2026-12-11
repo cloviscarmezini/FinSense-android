@@ -134,4 +134,6 @@ object CreditCardEngine {
     }
 
     fun shortInvoiceLabel(year: Int, month: Int): String = AppFormatters.shortInvoiceLabel(year, month)
+
+    fun fullInvoiceLabel(year: Int, month: Int): String = AppFormatters.fullInvoiceLabel(year, month)
 }

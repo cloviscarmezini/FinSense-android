@@ -124,4 +124,12 @@ object AppFormatters {
         val raw = ld.format(shortMonthYearFormatter).lowercase(ptBR)
         return raw.replaceFirstChar { it.uppercase(ptBR) }
     }
+
+    private val fullMonthYearFormatter = DateTimeFormatter.ofPattern("MMMM/yyyy", ptBR)
+
+    fun fullInvoiceLabel(year: Int, month: Int): String {
+        val ld = LocalDate.of(year, month.coerceIn(1, 12), 1)
+        val raw = ld.format(fullMonthYearFormatter).lowercase(ptBR)
+        return raw.replaceFirstChar { it.uppercase(ptBR) }
+    }
 }
