@@ -363,6 +363,8 @@ fun CreditCardsManagerScreen(
     var editingCard by remember { mutableStateOf<CreditCard?>(null) }
     var showNewPurchaseForCard by remember { mutableStateOf<UUID?>(null) }
     var editingTx by remember { mutableStateOf<FinancialTransaction?>(null) }
+    var advancingTx by remember { mutableStateOf<FinancialTransaction?>(null) }
+    var confirmDeleteTx by remember { mutableStateOf<FinancialTransaction?>(null) }
     var payInvoiceSummary by remember { mutableStateOf<CreditCardInvoiceSummary?>(null) }
     var confirmDeleteCard by remember { mutableStateOf<CreditCard?>(null) }
 
@@ -577,6 +579,10 @@ fun CreditCardsManagerScreen(
                         }
                     } else {
                         items(inv.transactions, key = { it.id }) { tx ->
+                            var menuExpanded by remember { mutableStateOf(false) }
+                            val hasFuture = remember(tx, transactions, inv.yearMonthKey) {
+                                store.futureCreditCardInstallments(tx, inv.yearMonthKey).isNotEmpty()
+                            }
                             LiquidGlassCard(
                                 cornerRadius = 14.dp,
                                 padding = 12.dp,
@@ -588,6 +594,43 @@ fun CreditCardsManagerScreen(
                                         Text(AppFormatters.shortDate(tx.date, store.zone), color = LiquidColors.textSecondary, fontSize = 11.sp)
                                     }
                                     Text(AppFormatters.currency(tx.cleanAmount), color = LiquidColors.textPrimary, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                                    Box {
+                                        IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(32.dp)) {
+                                            Icon(Icons.Rounded.MoreVert, contentDescription = "Ações", tint = LiquidColors.textSecondary, modifier = Modifier.size(18.dp))
+                                        }
+                                        DropdownMenu(
+                                            expanded = menuExpanded,
+                                            onDismissRequest = { menuExpanded = false },
+                                            containerColor = Color(0xFF1E2433)
+                                        ) {
+                                            DropdownMenuItem(
+                                                text = { Text("Editar lançamento", color = LiquidColors.textPrimary) },
+                                                leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null, tint = LiquidColors.textSecondary) },
+                                                onClick = {
+                                                    menuExpanded = false
+                                                    editingTx = tx
+                                                }
+                                            )
+                                            if (hasFuture) {
+                                                DropdownMenuItem(
+                                                    text = { Text("Adiantar parcelas", color = LiquidColors.indigo) },
+                                                    leadingIcon = { Icon(Icons.Rounded.FastForward, contentDescription = null, tint = LiquidColors.indigo) },
+                                                    onClick = {
+                                                        menuExpanded = false
+                                                        advancingTx = tx
+                                                    }
+                                                )
+                                            }
+                                            DropdownMenuItem(
+                                                text = { Text("Excluir lançamento", color = LiquidColors.crimson) },
+                                                leadingIcon = { Icon(Icons.Rounded.Delete, contentDescription = null, tint = LiquidColors.crimson) },
+                                                onClick = {
+                                                    menuExpanded = false
+                                                    confirmDeleteTx = tx
+                                                }
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -605,6 +648,73 @@ fun CreditCardsManagerScreen(
     }
     editingTx?.let { tx ->
         TransactionDetailSheet(store = store, editingTransaction = tx, onDismiss = { editingTx = null })
+    }
+    advancingTx?.let { tx ->
+        val targetYm = activeSummary?.yearMonthKey ?: store.resolvedCreditCardInvoiceKey(tx)
+        if (targetYm != null) {
+            AdvanceInstallmentsDialog(
+                store = store,
+                transaction = tx,
+                targetYearMonthKey = targetYm,
+                onDismiss = { advancingTx = null }
+            )
+        }
+    }
+    confirmDeleteTx?.let { tx ->
+        val targetYm = activeSummary?.yearMonthKey ?: store.resolvedCreditCardInvoiceKey(tx) ?: 0
+        AlertDialog(
+            onDismissRequest = { confirmDeleteTx = null },
+            containerColor = Color(0xFF161B26),
+            title = { Text("Excluir Compra no Cartão?", color = LiquidColors.textPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Deseja excluir \"${tx.name}\" (${AppFormatters.currency(tx.cleanAmount)})? O total da fatura será recalculado automaticamente.",
+                        color = LiquidColors.textSecondary,
+                        fontSize = 13.sp
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    OutlinedButton(
+                        onClick = {
+                            store.deleteTransaction(tx.id)
+                            confirmDeleteTx = null
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = LiquidColors.crimson)
+                    ) {
+                        Text("Excluir Somente Esta Parcela", fontWeight = FontWeight.SemiBold)
+                    }
+                    if (tx.seriesGroupId != null) {
+                        OutlinedButton(
+                            onClick = {
+                                store.deleteCreditCardInstallmentsFromInvoice(tx, targetYm)
+                                confirmDeleteTx = null
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = LiquidColors.crimson)
+                        ) {
+                            Text("Excluir Desta Fatura em Diante", fontWeight = FontWeight.SemiBold)
+                        }
+                        Button(
+                            onClick = {
+                                store.deleteCreditCardInstallmentSeries(tx)
+                                confirmDeleteTx = null
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = ButtonDefaults.buttonColors(containerColor = LiquidColors.crimson)
+                        ) {
+                            Text("Excluir Todas as Parcelas", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { confirmDeleteTx = null }) {
+                    Text("Cancelar", color = LiquidColors.textSecondary)
+                }
+            }
+        )
     }
     if (payInvoiceSummary != null && selectedCard != null) {
         PayCreditCardInvoiceDialog(store = store, card = selectedCard, summary = payInvoiceSummary!!, onDismiss = { payInvoiceSummary = null })
@@ -626,6 +736,126 @@ fun CreditCardsManagerScreen(
             }
         )
     }
+}
+
+@Composable
+fun AdvanceInstallmentsDialog(
+    store: FinancialDataStore,
+    transaction: FinancialTransaction,
+    targetYearMonthKey: Int,
+    onDismiss: () -> Unit
+) {
+    val futureInstallments = remember(transaction, targetYearMonthKey) {
+        store.futureCreditCardInstallments(transaction, targetYearMonthKey)
+    }
+    val maxCount = max(1, futureInstallments.size)
+    var advanceCount by remember { mutableIntStateOf(1) }
+    val clampedCount = advanceCount.coerceIn(1, maxCount)
+    val selectedToAdvance = futureInstallments.take(clampedCount)
+    val remainingAfterAdvance = futureInstallments.drop(clampedCount)
+
+    val (targetYear, targetMonth) = CreditCardEngine.yearMonthComponents(targetYearMonthKey)
+    val targetInvoiceLabel = CreditCardEngine.fullInvoiceLabel(targetYear, targetMonth)
+    val nextYM = CreditCardEngine.addMonths(1, targetYear, targetMonth)
+    val nextInvoiceLabel = CreditCardEngine.shortInvoiceLabel(nextYM.year, nextYM.month)
+    val advancedTotal = CreditCardEngine.exactSum(selectedToAdvance.map { it.cleanAmount })
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Color(0xFF161B26),
+        title = { Text("Adiantar Parcelas", color = LiquidColors.textPrimary, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(transaction.name, color = LiquidColors.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                Text(
+                    "${futureInstallments.size} parcela(s) futura(s) disponível(is)",
+                    color = LiquidColors.textSecondary,
+                    fontSize = 12.sp
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Parcelas a adiantar:", color = LiquidColors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilledTonalIconButton(
+                            onClick = { if (clampedCount > 1) advanceCount = clampedCount - 1 },
+                            enabled = clampedCount > 1,
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(Icons.Rounded.Remove, contentDescription = "Diminuir", modifier = Modifier.size(16.dp))
+                        }
+                        Text(
+                            "${clampedCount}x",
+                            color = LiquidColors.indigo,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        FilledTonalIconButton(
+                            onClick = { if (clampedCount < maxCount) advanceCount = clampedCount + 1 },
+                            enabled = clampedCount < maxCount,
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(Icons.Rounded.Add, contentDescription = "Aumentar", modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
+
+                if (futureInstallments.size > 1) {
+                    val presets = listOf(1, minOf(2, futureInstallments.size), futureInstallments.size).distinct()
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        presets.forEach { preset ->
+                            FilterChip(
+                                selected = clampedCount == preset,
+                                onClick = { advanceCount = preset },
+                                label = {
+                                    Text(
+                                        if (preset == futureInstallments.size) "Todas (${preset}x)" else "${preset}x",
+                                        fontSize = 12.sp
+                                    )
+                                }
+                            )
+                        }
+                    }
+                }
+
+                Text(
+                    "${selectedToAdvance.size} parcela(s) serão movidas para $targetInvoiceLabel (${AppFormatters.currency(advancedTotal)}).",
+                    color = LiquidColors.emerald,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Medium
+                )
+
+                if (remainingAfterAdvance.isNotEmpty()) {
+                    Text(
+                        "As ${remainingAfterAdvance.size} parcela(s) restante(s) serão adiantadas consecutivamente a partir de $nextInvoiceLabel.",
+                        color = LiquidColors.textSecondary,
+                        fontSize = 12.sp
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = futureInstallments.isNotEmpty(),
+                onClick = {
+                    store.advanceCreditCardInstallments(transaction, targetYearMonthKey, clampedCount)
+                    onDismiss()
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = LiquidColors.indigo)
+            ) {
+                Text("Confirmar", fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancelar", color = LiquidColors.textSecondary)
+            }
+        }
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

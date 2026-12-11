@@ -88,6 +88,9 @@ FinSense-android (Mobile App)
   - Compras efetuadas a partir do melhor dia de compra (`bestPurchaseDay`) caem automaticamente na fatura do mês seguinte.
   - Compras parceladas dividem o valor em centavos exatos entre as faturas seguintes; as primeiras parcelas absorvem os centavos restantes.
   - O pagamento da fatura restaura imediatamente o limite do cartão (`usedLimit`) e não duplica as despesas por categoria nos relatórios.
+  - **Gestão de Parcelas na Fatura (`CreditCardsScreen`):**
+    - É possível excluir uma compra parcelada **da fatura selecionada em diante** (`deleteCreditCardInstallmentsFromInvoice`), além de excluir somente a parcela atual ou todas as parcelas.
+    - É possível **adiantar parcelas futuras** (`advanceCreditCardInstallments`) escolhendo a quantidade desejada para mover à fatura selecionada, com adiantamento consecutivo das parcelas restantes para as faturas seguintes.
 
 ### 2.2. Visibilidade do Descasamento de Caixa (Vale Intramês)
 - **Ancoragem no Acumulado Consolidado Anterior:**

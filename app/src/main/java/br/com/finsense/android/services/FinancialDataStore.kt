@@ -1149,6 +1149,141 @@ class FinancialDataStore(
         cloudSyncService?.recordLocalMutation("financial_transactions", id, SyncOperation.DELETE)
     }
 
+    fun resolvedCreditCardInvoiceKey(tx: FinancialTransaction): Int? {
+        tx.creditCardInvoiceYearMonthKey?.let { return it }
+        val cardId = tx.creditCardId ?: return null
+        val card = creditCard(cardId) ?: return null
+        return CreditCardEngine.allocateInvoice(tx.date, card, zone).yearMonthKey
+    }
+
+    fun futureCreditCardInstallments(
+        tx: FinancialTransaction,
+        afterInvoiceKey: Int
+    ): List<FinancialTransaction> {
+        val groupId = tx.seriesGroupId ?: return emptyList()
+        val cardId = tx.creditCardId ?: return emptyList()
+        return _transactions.value
+            .filter { item ->
+                item.seriesGroupId == groupId &&
+                    item.creditCardId == cardId &&
+                    !item.isCardInvoicePayment &&
+                    (resolvedCreditCardInvoiceKey(item) ?: 0) > afterInvoiceKey
+            }
+            .sortedWith(
+                compareBy<FinancialTransaction>(
+                    { resolvedCreditCardInvoiceKey(it) ?: 0 },
+                    { it.installmentIndex ?: 0 },
+                    { it.date }
+                )
+            )
+    }
+
+    fun deleteCreditCardInstallmentsFromInvoice(
+        tx: FinancialTransaction,
+        fromYearMonthKey: Int
+    ) {
+        val groupId = tx.seriesGroupId
+        val cardId = tx.creditCardId
+        if (groupId == null || cardId == null) {
+            deleteTransaction(tx.id)
+            return
+        }
+        val toDelete = _transactions.value.filter { item ->
+            item.seriesGroupId == groupId &&
+                item.creditCardId == cardId &&
+                !item.isCardInvoicePayment &&
+                (resolvedCreditCardInvoiceKey(item) ?: 0) >= fromYearMonthKey
+        }
+        if (toDelete.isEmpty()) return
+        deleteTransactionsBatch(toDelete, cardId)
+    }
+
+    fun deleteCreditCardInstallmentSeries(tx: FinancialTransaction) {
+        val groupId = tx.seriesGroupId
+        val cardId = tx.creditCardId
+        if (groupId == null || cardId == null) {
+            deleteTransaction(tx.id)
+            return
+        }
+        val toDelete = _transactions.value.filter { item ->
+            item.seriesGroupId == groupId &&
+                item.creditCardId == cardId &&
+                !item.isCardInvoicePayment
+        }
+        if (toDelete.isEmpty()) return
+        deleteTransactionsBatch(toDelete, cardId)
+    }
+
+    private fun deleteTransactionsBatch(items: List<FinancialTransaction>, cardId: UUID) {
+        val removeIds = items.map { it.id }.toSet()
+        val touchedKeys = mutableSetOf<Int>()
+        for (item in items) {
+            resolvedCreditCardInvoiceKey(item)?.let { touchedKeys.add(it) }
+            revertLinkedEntities(item)
+        }
+        _transactions.value = _transactions.value.filterNot { it.id in removeIds }
+        touchedKeys.sorted().forEach { ymKey ->
+            syncCreditCardInvoice(cardId, ymKey, saveAfter = false)
+        }
+        save()
+        for (delId in removeIds) {
+            cloudSyncService?.recordLocalMutation("financial_transactions", delId, SyncOperation.DELETE)
+        }
+    }
+
+    fun advanceCreditCardInstallments(
+        tx: FinancialTransaction,
+        toInvoiceKey: Int,
+        count: Int
+    ) {
+        if (count <= 0) return
+        val cardId = tx.creditCardId ?: return
+        val future = futureCreditCardInstallments(tx, toInvoiceKey)
+        if (future.isEmpty()) return
+
+        val advanceCount = minOf(count, future.size)
+        val (targetYear, targetMonth) = CreditCardEngine.yearMonthComponents(toInvoiceKey)
+        val touchedKeys = mutableSetOf(toInvoiceKey)
+        val updatedById = mutableMapOf<UUID, FinancialTransaction>()
+
+        future.forEachIndexed { idx, item ->
+            val newYM = if (idx < advanceCount) {
+                CreditCardEngine.YearMonthKey(targetYear, targetMonth, toInvoiceKey)
+            } else {
+                val offset = (idx - advanceCount) + 1
+                CreditCardEngine.addMonths(offset, targetYear, targetMonth)
+            }
+
+            val oldKey = resolvedCreditCardInvoiceKey(item) ?: toInvoiceKey
+            val (oldYear, oldMonth) = CreditCardEngine.yearMonthComponents(oldKey)
+            val deltaMonths = (newYM.year - oldYear) * 12 + (newYM.month - oldMonth)
+            val newDate = if (deltaMonths != 0) {
+                localDate(item.date).plusMonths(deltaMonths.toLong()).atTime(12, 0).atZone(zone).toInstant().toEpochMilli()
+            } else {
+                item.date
+            }
+
+            val updated = item.copy(
+                creditCardInvoiceYearMonthKey = newYM.yearMonthKey,
+                date = newDate
+            )
+            updatedById[item.id] = updated
+            touchedKeys.add(oldKey)
+            touchedKeys.add(newYM.yearMonthKey)
+        }
+
+        if (updatedById.isEmpty()) return
+
+        _transactions.value = _transactions.value.map { updatedById[it.id] ?: it }
+        touchedKeys.sorted().forEach { ymKey ->
+            syncCreditCardInvoice(cardId, ymKey, saveAfter = false)
+        }
+        save()
+        updatedById.values.forEach { updatedTx ->
+            cloudSyncService?.recordLocalMutation("financial_transactions", updatedTx.id, SyncOperation.UPSERT, updatedTx.toJson(false))
+        }
+    }
+
     fun ensureRecurringTransactionsMaterialized(upToMillis: Long) {
         val seeds = _transactions.value.filter {
             it.recurrenceMode == TransactionRecurrenceMode.RECURRING && it.isCanceledRecurringSeries != true
