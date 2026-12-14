@@ -1326,7 +1326,6 @@ class FinancialDataStore(
                     val primarySelected = allTxs.filter { tx ->
                         if (tx.seriesGroupId != groupId) return@filter false
                         if (tx.id == target.id) return@filter true
-                        if (tx.isPaid) return@filter false
                         if (refInst != null && tx.installmentIndex != null) {
                             tx.installmentIndex >= refInst
                         } else {

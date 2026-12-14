@@ -1271,7 +1271,14 @@ class FinSenseTests {
         val card = store.addCreditCard("Cartão Série", 5000.0, closingDay = 25, bestPurchaseDay = 26, dueDay = 5, defaultPaymentAccountId = acc.id)
         val jan10 = makeDateMillis(2026, 1, 10)
 
-        // 1. Série parcelada em conta (4x)
+        // 1. Validar nomenclatura padronizada + série parcelada em conta (4x)
+        assertEquals("Editar todas", SeriesEditScope.ALL_IN_SERIES.title)
+        assertEquals("Editar somente esta", SeriesEditScope.ONLY_THIS.title)
+        assertEquals("Editar desta em diante", SeriesEditScope.THIS_AND_FUTURE.title)
+        assertEquals("Remover todas", SeriesDeleteScope.ALL_IN_SERIES.title)
+        assertEquals("Remover somente esta", SeriesDeleteScope.ONLY_THIS.title)
+        assertEquals("Remover desta em diante", SeriesDeleteScope.THIS_AND_PENDING.title)
+
         val bankSeriesId = UUID.randomUUID()
         val baseLd = store.localDate(jan10)
         val bankTxs = (1..4).map { idx ->
@@ -1281,7 +1288,7 @@ class FinSenseTests {
                 amount = 100.0,
                 date = dMillis,
                 type = TransactionType.EXPENSE,
-                isPaid = idx == 1,
+                isPaid = idx == 4,
                 categoryId = catId,
                 accountId = acc.id,
                 recurrenceMode = TransactionRecurrenceMode.INSTALLMENT,
@@ -1322,13 +1329,20 @@ class FinSenseTests {
             assertEquals(200.0, item.amount, 0.01)
         }
 
-        // 2. Recorrente: remover THIS_AND_PENDING a partir da 2ª ocorrência mantém a 1ª paga e cancela materialização futura
+        // Remover desta em diante na parcela 3 mantém pendentes anteriores (1 e 2) e remove 3 e 4 (mesmo paga)
+        store.deleteTransaction(bankTxs[2].id, scope = SeriesDeleteScope.THIS_AND_PENDING)
+        val afterFromThird = store.transactions.value
+            .filter { it.seriesGroupId == bankSeriesId }
+            .sortedBy { it.installmentIndex ?: 0 }
+        assertEquals(listOf(1, 2), afterFromThird.map { it.installmentIndex ?: 0 })
+
+        // 2. Recorrente: remover THIS_AND_PENDING a partir da 2ª ocorrência mantém a 1ª (mesmo se pendente) e cancela materialização futura
         val recFirst = store.createTransaction(
             name = "Academia",
             amount = 99.0,
             date = jan10,
             type = TransactionType.EXPENSE,
-            isPaid = true,
+            isPaid = false,
             categoryId = catId,
             accountId = acc.id,
             recurrenceMode = TransactionRecurrenceMode.RECURRING

@@ -674,27 +674,7 @@ fun CreditCardsManagerScreen(
                         fontSize = 13.sp
                     )
                     Spacer(Modifier.height(4.dp))
-                    OutlinedButton(
-                        onClick = {
-                            store.deleteTransaction(tx.id)
-                            confirmDeleteTx = null
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = LiquidColors.crimson)
-                    ) {
-                        Text("Excluir Somente Esta Parcela", fontWeight = FontWeight.SemiBold)
-                    }
                     if (tx.seriesGroupId != null) {
-                        OutlinedButton(
-                            onClick = {
-                                store.deleteCreditCardInstallmentsFromInvoice(tx, targetYm)
-                                confirmDeleteTx = null
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = LiquidColors.crimson)
-                        ) {
-                            Text("Excluir Desta Fatura em Diante", fontWeight = FontWeight.SemiBold)
-                        }
                         Button(
                             onClick = {
                                 store.deleteCreditCardInstallmentSeries(tx)
@@ -703,7 +683,38 @@ fun CreditCardsManagerScreen(
                             modifier = Modifier.fillMaxWidth(),
                             colors = ButtonDefaults.buttonColors(containerColor = LiquidColors.crimson)
                         ) {
-                            Text("Excluir Todas as Parcelas", fontWeight = FontWeight.Bold)
+                            Text("Remover todas", fontWeight = FontWeight.Bold)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                store.deleteTransaction(tx.id)
+                                confirmDeleteTx = null
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = LiquidColors.crimson)
+                        ) {
+                            Text("Remover somente esta", fontWeight = FontWeight.SemiBold)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                store.deleteCreditCardInstallmentsFromInvoice(tx, targetYm)
+                                confirmDeleteTx = null
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = LiquidColors.crimson)
+                        ) {
+                            Text("Remover desta em diante", fontWeight = FontWeight.SemiBold)
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = {
+                                store.deleteTransaction(tx.id)
+                                confirmDeleteTx = null
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = LiquidColors.crimson)
+                        ) {
+                            Text("Remover somente esta", fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }

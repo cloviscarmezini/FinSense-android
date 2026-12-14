@@ -92,15 +92,15 @@ enum class TransactionOrigin(val rawValue: String) {
 }
 
 enum class SeriesEditScope(val title: String) {
-    ONLY_THIS("Somente nesta transação"),
-    THIS_AND_FUTURE("Da transação atual e todas no futuro"),
-    ALL_IN_SERIES("Alterar em todas as parcelas / ocorrências")
+    ALL_IN_SERIES("Editar todas"),
+    ONLY_THIS("Editar somente esta"),
+    THIS_AND_FUTURE("Editar desta em diante")
 }
 
 enum class SeriesDeleteScope(val title: String) {
     ALL_IN_SERIES("Remover todas"),
     ONLY_THIS("Remover somente esta"),
-    THIS_AND_PENDING("Remover esta e as pendentes")
+    THIS_AND_PENDING("Remover desta em diante")
 }
 
 data class FinancialTransaction(
