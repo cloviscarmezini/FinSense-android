@@ -1042,46 +1042,202 @@ class FinancialDataStore(
         return tx
     }
 
-    fun updateTransaction(updated: FinancialTransaction, referenceNowMillis: Long = effectiveCurrentDateMillis) {
+    fun updateTransaction(
+        updated: FinancialTransaction,
+        scope: SeriesEditScope = SeriesEditScope.ONLY_THIS,
+        referenceNowMillis: Long = effectiveCurrentDateMillis,
+        preserveExplicitCreditCardInvoice: Boolean = false
+    ) {
         val list = _transactions.value.toMutableList()
         val idx = list.indexOfFirst { it.id == updated.id }
         if (idx < 0) return
         val prev = list[idx]
-        var next = updated
+        val didUserChangeDate = localDate(updated.date) != localDate(prev.date)
+        var next = updated.copy(amount = abs(updated.amount))
+
+        val affectedCardInvoices = mutableSetOf<Pair<UUID, Int>>()
+        fun markAffectedInvoice(cardId: UUID?, ymKey: Int?) {
+            if (cardId != null && ymKey != null) {
+                affectedCardInvoices.add(cardId to ymKey)
+            }
+        }
+        if (!prev.isCardInvoicePayment) {
+            markAffectedInvoice(prev.creditCardId, prev.creditCardInvoiceYearMonthKey)
+        }
 
         if (next.creditCardId != null && !next.isCardInvoicePayment && next.type == TransactionType.EXPENSE) {
             creditCard(next.creditCardId)?.let { card ->
+                val didChangeInvoiceKey = next.creditCardInvoiceYearMonthKey != prev.creditCardInvoiceYearMonthKey
+                val shouldReallocate = (!preserveExplicitCreditCardInvoice && (didUserChangeDate || next.creditCardId != prev.creditCardId)) ||
+                    next.creditCardInvoiceYearMonthKey == null
+                val allocYm = if (shouldReallocate) {
+                    CreditCardEngine.allocateInvoice(next.date, card, zone).yearMonthKey
+                } else {
+                    next.creditCardInvoiceYearMonthKey
+                }
                 next = next.copy(
                     isPaid = false,
                     accountId = card.id,
-                    creditCardInvoiceYearMonthKey = CreditCardEngine.allocateInvoice(next.date, card, zone).yearMonthKey
+                    creditCardInvoiceYearMonthKey = allocYm,
+                    creditCardInvoiceId = if (shouldReallocate || didChangeInvoiceKey) null else next.creditCardInvoiceId
                 )
             }
-        }
-        if (!prev.isPaid && next.isPaid && next.baseInstallmentRegisteredAmount != null) {
-            val diff = round(((next.cleanAmount - next.baseInstallmentRegisteredAmount) * 100.0)) / 100.0
-            next = next.copy(confirmedRealInterestCorrectionAmount = max(0.0, diff))
-        }
-        if (prev.isPaid && !next.isPaid && isDateInFuture(next.date, referenceNowMillis)) {
-            // mantém futura como não paga
-        } else if (!prev.isPaid && next.isPaid && isDateInFuture(next.date, referenceNowMillis)) {
-            next = next.copy(date = referenceNowMillis)
+        } else {
+            if (prev.creditCardId != null && !prev.isCardInvoicePayment) {
+                next = next.copy(creditCardInvoiceYearMonthKey = null, creditCardInvoiceId = null)
+            }
+            if (!prev.isPaid && next.isPaid && next.baseInstallmentRegisteredAmount != null) {
+                val diff = round(((next.cleanAmount - next.baseInstallmentRegisteredAmount) * 100.0)) / 100.0
+                next = next.copy(confirmedRealInterestCorrectionAmount = max(0.0, diff))
+            } else if (!next.isPaid) {
+                next = next.copy(confirmedRealInterestCorrectionAmount = null)
+            }
+            if (didUserChangeDate) {
+                if (isDateInFuture(next.date, referenceNowMillis) && prev.isPaid == updated.isPaid) {
+                    next = next.copy(isPaid = false)
+                }
+            } else if (!prev.isPaid && next.isPaid && isDateInFuture(next.date, referenceNowMillis)) {
+                next = next.copy(date = referenceNowMillis)
+            }
         }
 
+        if (!next.isCardInvoicePayment) {
+            markAffectedInvoice(next.creditCardId, next.creditCardInvoiceYearMonthKey)
+        }
+        if (next.linkedQuotaId != null) {
+            next = next.copy(linkedQuotaYearMonthKey = yearMonthKey(next.date))
+        }
+
+        val baseCleanName = stripInstallmentSuffix(next.name)
+        val didUserChangeAmount = abs(next.cleanAmount - prev.cleanAmount) > 0.005
         list[idx] = next
-        _transactions.value = list
-        if (next.linkedProfileTransactionId != null) {
-            syncMirroredProfileTransaction(next)
+        val editedIds = mutableSetOf(next.id)
+
+        val groupId = next.seriesGroupId
+        if (scope != SeriesEditScope.ONLY_THIS && groupId != null) {
+            val referenceDate = localDate(prev.date)
+            val referenceInstallmentIdx = prev.installmentIndex
+            val newDayOfMonth = localDate(next.date).dayOfMonth
+            val didChangeCard = next.creditCardId != prev.creditCardId
+
+            for (sIdx in list.indices) {
+                val sibling = list[sIdx]
+                if (sibling.id == next.id || sibling.seriesGroupId != groupId) continue
+
+                val shouldApply = when (scope) {
+                    SeriesEditScope.ONLY_THIS -> false
+                    SeriesEditScope.ALL_IN_SERIES -> true
+                    SeriesEditScope.THIS_AND_FUTURE -> {
+                        if (referenceInstallmentIdx != null && sibling.installmentIndex != null) {
+                            sibling.installmentIndex >= referenceInstallmentIdx
+                        } else {
+                            !localDate(sibling.date).isBefore(referenceDate)
+                        }
+                    }
+                }
+                if (!shouldApply) continue
+
+                if (!sibling.isCardInvoicePayment) {
+                    markAffectedInvoice(sibling.creditCardId, sibling.creditCardInvoiceYearMonthKey)
+                }
+
+                var nextBaseReg = sibling.baseInstallmentRegisteredAmount
+                val resolvedAmount = if (sibling.linkedContractId != null && !didUserChangeAmount) {
+                    sibling.amount
+                } else if (sibling.projectedInstallmentCorrectionAmount != null &&
+                    sibling.projectedInstallmentCorrectionAmount > 0.0 &&
+                    next.baseInstallmentRegisteredAmount != null
+                ) {
+                    nextBaseReg = next.baseInstallmentRegisteredAmount
+                    round(((next.baseInstallmentRegisteredAmount + sibling.projectedInstallmentCorrectionAmount) * 100.0)) / 100.0
+                } else {
+                    next.cleanAmount
+                }
+
+                val resolvedDate = if (didUserChangeDate) {
+                    val zdt = Instant.ofEpochMilli(sibling.date).atZone(zone)
+                    val clampedDay = minOf(newDayOfMonth, zdt.toLocalDate().lengthOfMonth())
+                    zdt.withDayOfMonth(clampedDay).toInstant().toEpochMilli()
+                } else {
+                    sibling.date
+                }
+
+                val siblingName = if (sibling.recurrenceMode == TransactionRecurrenceMode.INSTALLMENT &&
+                    sibling.installmentIndex != null && sibling.installmentTotal != null
+                ) {
+                    "$baseCleanName (${sibling.installmentIndex}/${sibling.installmentTotal})"
+                } else {
+                    baseCleanName
+                }
+
+                var updatedSibling = sibling.copy(
+                    name = siblingName,
+                    amount = resolvedAmount,
+                    date = resolvedDate,
+                    type = next.type,
+                    categoryId = next.categoryId,
+                    accountId = next.accountId,
+                    creditCardId = next.creditCardId,
+                    ignoreInConsolidated = next.ignoreInConsolidated,
+                    recurrenceFrequency = if (next.recurrenceMode == TransactionRecurrenceMode.RECURRING && next.recurrenceFrequency != null) next.recurrenceFrequency else sibling.recurrenceFrequency,
+                    details = if (sibling.linkedContractId == null) next.details else sibling.details,
+                    needsReview = if (next.needsReview == false && sibling.needsReview == true) false else sibling.needsReview,
+                    baseInstallmentRegisteredAmount = nextBaseReg
+                )
+
+                val siblingCard = if (updatedSibling.creditCardId != null && !updatedSibling.isCardInvoicePayment) {
+                    creditCard(updatedSibling.creditCardId)
+                } else null
+
+                if (siblingCard != null) {
+                    val shouldRealloc = didUserChangeDate || didChangeCard || updatedSibling.creditCardInvoiceYearMonthKey == null
+                    val ym = if (shouldRealloc) {
+                        CreditCardEngine.allocateInvoice(updatedSibling.date, siblingCard, zone).yearMonthKey
+                    } else {
+                        updatedSibling.creditCardInvoiceYearMonthKey
+                    }
+                    updatedSibling = updatedSibling.copy(
+                        accountId = siblingCard.id,
+                        isPaid = false,
+                        creditCardInvoiceYearMonthKey = ym,
+                        creditCardInvoiceId = if (shouldRealloc) null else updatedSibling.creditCardInvoiceId
+                    )
+                    markAffectedInvoice(siblingCard.id, ym)
+                } else if (updatedSibling.creditCardId == null) {
+                    updatedSibling = updatedSibling.copy(
+                        creditCardInvoiceYearMonthKey = null,
+                        creditCardInvoiceId = null,
+                        isPaid = if (isDateInFuture(updatedSibling.date, referenceNowMillis)) false else updatedSibling.isPaid
+                    )
+                }
+
+                list[sIdx] = updatedSibling
+                editedIds.add(updatedSibling.id)
+            }
         }
 
-        prev.creditCardId?.let { oldCid ->
-            prev.creditCardInvoiceYearMonthKey?.let { oldYm -> syncCreditCardInvoice(oldCid, oldYm, saveAfter = false) }
+        _transactions.value = list
+        for (editedId in editedIds) {
+            val editedTx = _transactions.value.firstOrNull { it.id == editedId }
+            if (editedTx?.linkedProfileTransactionId != null) {
+                syncMirroredProfileTransaction(editedTx)
+            }
         }
-        next.creditCardId?.let { newCid ->
-            next.creditCardInvoiceYearMonthKey?.let { newYm -> syncCreditCardInvoice(newCid, newYm, saveAfter = false) }
+
+        for ((cardId, ymKey) in affectedCardInvoices.sortedBy { "${it.first}|${it.second}" }) {
+            syncCreditCardInvoice(cardId, ymKey, saveAfter = false)
         }
+        invalidateComputedCaches()
         save()
-        cloudSyncService?.recordLocalMutation("financial_transactions", next.id, SyncOperation.UPSERT, next.toJson(false))
+        for (tx in _transactions.value) {
+            if (tx.id in editedIds) {
+                cloudSyncService?.recordLocalMutation("financial_transactions", tx.id, SyncOperation.UPSERT, tx.toJson(false))
+            }
+        }
+    }
+
+    private fun stripInstallmentSuffix(title: String): String {
+        return title.replace(Regex("""\s*\(\d+/\d+\)\s*$"""), "").trim()
     }
 
     fun toggleTransactionPaid(transactionId: UUID, referenceNowMillis: Long = effectiveCurrentDateMillis): Boolean {
@@ -1144,15 +1300,80 @@ class FinancialDataStore(
         return count
     }
 
-    fun deleteTransaction(id: UUID) {
-        val target = _transactions.value.firstOrNull { it.id == id } ?: return
-        revertLinkedEntities(target)
-        _transactions.value = _transactions.value.filterNot { it.id == id }
-        if (target.creditCardId != null && !target.isCardInvoicePayment && target.creditCardInvoiceYearMonthKey != null) {
-            syncCreditCardInvoice(target.creditCardId, target.creditCardInvoiceYearMonthKey, saveAfter = false)
+    fun deleteTransaction(id: UUID, scope: SeriesDeleteScope = SeriesDeleteScope.ONLY_THIS) {
+        val allTxs = _transactions.value
+        val target = allTxs.firstOrNull { it.id == id } ?: return
+        val groupId = target.seriesGroupId
+
+        val txsToDelete: List<FinancialTransaction> = if (scope == SeriesDeleteScope.ONLY_THIS || !target.isPartOfSeries || groupId == null) {
+            val mirrorTx = target.linkedProfileTransactionId?.let { mId -> allTxs.firstOrNull { it.id == mId } }
+            listOfNotNull(target, mirrorTx)
+        } else {
+            when (scope) {
+                SeriesDeleteScope.ONLY_THIS -> {
+                    val mirrorTx = target.linkedProfileTransactionId?.let { mId -> allTxs.firstOrNull { it.id == mId } }
+                    listOfNotNull(target, mirrorTx)
+                }
+                SeriesDeleteScope.ALL_IN_SERIES -> {
+                    val primarySeries = allTxs.filter { it.seriesGroupId == groupId }
+                    val mirrorIds = primarySeries.mapNotNull { it.linkedProfileTransactionId }.toSet()
+                    val mirrorSeries = allTxs.filter { it.id in mirrorIds }
+                    (primarySeries + mirrorSeries).distinctBy { it.id }
+                }
+                SeriesDeleteScope.THIS_AND_PENDING -> {
+                    val refDate = localDate(target.date)
+                    val refInst = target.installmentIndex
+                    val primarySelected = allTxs.filter { tx ->
+                        if (tx.seriesGroupId != groupId) return@filter false
+                        if (tx.id == target.id) return@filter true
+                        if (tx.isPaid) return@filter false
+                        if (refInst != null && tx.installmentIndex != null) {
+                            tx.installmentIndex >= refInst
+                        } else {
+                            !localDate(tx.date).isBefore(refDate)
+                        }
+                    }
+                    val mirrorIds = primarySelected.mapNotNull { it.linkedProfileTransactionId }.toSet()
+                    val mirrorSelected = allTxs.filter { it.id in mirrorIds }
+                    (primarySelected + mirrorSelected).distinctBy { it.id }
+                }
+            }
         }
+
+        val mirrorGroupIds = txsToDelete
+            .mapNotNull { tx -> tx.linkedProfileTransactionId }
+            .mapNotNull { mId -> allTxs.firstOrNull { it.id == mId }?.seriesGroupId }
+            .toSet()
+
+        val deletedIds = txsToDelete.map { it.id }.toSet()
+        val affectedInvoices = txsToDelete
+            .filter { !it.isCardInvoicePayment && it.creditCardId != null && it.creditCardInvoiceYearMonthKey != null }
+            .map { it.creditCardId!! to it.creditCardInvoiceYearMonthKey!! }
+            .toSet()
+
+        txsToDelete.forEach { revertLinkedEntities(it) }
+        var remaining = _transactions.value.filterNot { it.id in deletedIds }.toMutableList()
+
+        if (scope == SeriesDeleteScope.THIS_AND_PENDING && target.recurrenceMode == TransactionRecurrenceMode.RECURRING && groupId != null) {
+            for (rIdx in remaining.indices) {
+                val tx = remaining[rIdx]
+                if (tx.seriesGroupId == groupId || (tx.seriesGroupId != null && tx.seriesGroupId in mirrorGroupIds)) {
+                    val canceled = tx.copy(isCanceledRecurringSeries = true)
+                    remaining[rIdx] = canceled
+                    cloudSyncService?.recordLocalMutation("financial_transactions", canceled.id, SyncOperation.UPSERT, canceled.toJson(false))
+                }
+            }
+        }
+
+        _transactions.value = remaining
+        for ((cardId, ymKey) in affectedInvoices.sortedBy { "${it.first}|${it.second}" }) {
+            syncCreditCardInvoice(cardId, ymKey, saveAfter = false)
+        }
+        invalidateComputedCaches()
         save()
-        cloudSyncService?.recordLocalMutation("financial_transactions", id, SyncOperation.DELETE)
+        deletedIds.forEach { delId ->
+            cloudSyncService?.recordLocalMutation("financial_transactions", delId, SyncOperation.DELETE)
+        }
     }
 
     fun resolvedCreditCardInvoiceKey(tx: FinancialTransaction): Int? {

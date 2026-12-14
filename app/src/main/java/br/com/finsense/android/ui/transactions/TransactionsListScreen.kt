@@ -658,31 +658,54 @@ fun TransactionsListScreen(
     }
 
     transactionPendingDeletion?.let { tx ->
-        AlertDialog(
-            onDismissRequest = { transactionPendingDeletion = null },
-            containerColor = Color(0xFF161B26),
-            title = { Text("Excluir Transação?", color = LiquidColors.textPrimary) },
-            text = {
-                Text(
-                    "\"${tx.name}\" • ${AppFormatters.currency(store.effectiveTransactionAmount(tx))} • ${AppFormatters.shortDate(tx.date, store.zone)}\n\nDeseja realmente excluir esta transação?",
-                    color = LiquidColors.textSecondary
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
+        if (tx.isPartOfSeries) {
+            SeriesScopeChoiceDialog(
+                title = "Como deseja remover este lançamento?",
+                message = "O lançamento \"${tx.name}\" (${AppFormatters.currency(store.effectiveTransactionAmount(tx))}) faz parte de uma série (${tx.recurrenceMode.title.lowercase()}). Escolha como deseja excluir:",
+                options = listOf(
+                    SeriesDeleteScope.ALL_IN_SERIES.title to LiquidColors.crimson,
+                    SeriesDeleteScope.ONLY_THIS.title to LiquidColors.crimson,
+                    SeriesDeleteScope.THIS_AND_PENDING.title to LiquidColors.crimson
+                ),
+                onSelect = { idx ->
+                    val scope = when (idx) {
+                        0 -> SeriesDeleteScope.ALL_IN_SERIES
+                        1 -> SeriesDeleteScope.ONLY_THIS
+                        else -> SeriesDeleteScope.THIS_AND_PENDING
+                    }
                     selectedTransactionIds = selectedTransactionIds - tx.id
-                    store.deleteTransaction(tx.id)
+                    store.deleteTransaction(tx.id, scope)
                     transactionPendingDeletion = null
-                }) {
-                    Text("Excluir", color = LiquidColors.crimson, fontWeight = FontWeight.Bold)
+                },
+                onDismiss = { transactionPendingDeletion = null }
+            )
+        } else {
+            AlertDialog(
+                onDismissRequest = { transactionPendingDeletion = null },
+                containerColor = Color(0xFF161B26),
+                title = { Text("Excluir Transação?", color = LiquidColors.textPrimary) },
+                text = {
+                    Text(
+                        "\"${tx.name}\" • ${AppFormatters.currency(store.effectiveTransactionAmount(tx))} • ${AppFormatters.shortDate(tx.date, store.zone)}\n\nDeseja realmente excluir esta transação?",
+                        color = LiquidColors.textSecondary
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        selectedTransactionIds = selectedTransactionIds - tx.id
+                        store.deleteTransaction(tx.id, SeriesDeleteScope.ONLY_THIS)
+                        transactionPendingDeletion = null
+                    }) {
+                        Text("Excluir", color = LiquidColors.crimson, fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { transactionPendingDeletion = null }) {
+                        Text("Cancelar", color = LiquidColors.textSecondary)
+                    }
                 }
-            },
-            dismissButton = {
-                TextButton(onClick = { transactionPendingDeletion = null }) {
-                    Text("Cancelar", color = LiquidColors.textSecondary)
-                }
-            }
-        )
+            )
+        }
     }
 }
 

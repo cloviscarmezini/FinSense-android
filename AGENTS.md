@@ -132,6 +132,11 @@ FinSense-android (Mobile App)
 - `InvestmentItem` possui `includeInCalculations` (default `true` ou igual ao `showInConsolidated` em dados legados) e `countsInProjectedCalculations` (`showInConsolidated || includeInCalculations`).
 - Permite ocultar o ativo do saldo consolidado atual mantendo-o nas projeções futuras (ex.: "Saldo Previsto Fim do Mês").
 
+### 2.9. Edição e Remoção em Escopo para Séries (Parceladas, Repetidas e Recorrentes)
+- `SeriesEditScope` (`ONLY_THIS`, `THIS_AND_FUTURE`, `ALL_IN_SERIES`) e `SeriesDeleteScope` (`ALL_IN_SERIES`, `ONLY_THIS`, `THIS_AND_PENDING`) permitem editar ou remover séries inteiras, da transação selecionada em diante ou apenas a ocorrência escolhida em `FinancialDataStore.updateTransaction(..., scope)` e `deleteTransaction(..., scope)`, com seleção via `SeriesScopeChoiceDialog` em `TransactionDetailSheet` e `TransactionsListScreen`.
+- Na edição em lote, sufixos `(i/N)` são preservados por parcela, mudanças de dia ajustam datas respeitando o último dia do mês destino, faturas de cartão afetadas são ressincronizadas e transferências espelhadas de perfis sincronizam atomicamente.
+- Na remoção `THIS_AND_PENDING` de séries recorrentes (`RECURRING`), os itens restantes recebem `isCanceledRecurringSeries = true` para interromper a materialização de meses futuros.
+
 ---
 
 ## 3. Instruções de Build e Execução de Testes no Android

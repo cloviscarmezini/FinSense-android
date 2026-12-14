@@ -1,5 +1,6 @@
 package br.com.finsense.android.ui.transactions
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -82,6 +83,7 @@ fun TransactionDetailSheet(
     var installmentsCount by remember { mutableIntStateOf(editingTransaction?.installmentTotal ?: 2) }
     var showDatePicker by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    var pendingSeriesUpdate by remember { mutableStateOf<FinancialTransaction?>(null) }
     var isProfileTransfer by remember { mutableStateOf(false) }
     var selectedTargetProfileId by remember { mutableStateOf(store.secondaryProfiles.firstOrNull()?.id) }
     var isReturnToGlobal by remember { mutableStateOf(false) }
@@ -140,7 +142,11 @@ fun TransactionDetailSheet(
                                 recurrenceFrequency = if (recurrenceMode == TransactionRecurrenceMode.RECURRING) recurrenceFreq else null,
                                 needsReview = false
                             )
-                            store.updateTransaction(updated)
+                            if (updated.isPartOfSeries) {
+                                pendingSeriesUpdate = updated
+                                return@TextButton
+                            }
+                            store.updateTransaction(updated, SeriesEditScope.ONLY_THIS)
                         } else if (usesCardNow && selectedCardId != null) {
                             val count = if (recurrenceMode == TransactionRecurrenceMode.INSTALLMENT) max(2, installmentsCount) else 1
                             store.createCreditCardInstallments(
@@ -492,26 +498,113 @@ fun TransactionDetailSheet(
         }
     }
 
-    if (showDeleteConfirm && editingTransaction != null) {
-        AlertDialog(
-            onDismissRequest = { showDeleteConfirm = false },
-            containerColor = Color(0xFF161B26),
-            title = { Text("Excluir Transação?", color = LiquidColors.textPrimary) },
-            text = { Text("Deseja realmente excluir \"${editingTransaction.name}\"?", color = LiquidColors.textSecondary) },
-            confirmButton = {
-                TextButton(onClick = {
-                    store.deleteTransaction(editingTransaction.id)
-                    showDeleteConfirm = false
-                    onDismiss()
-                }) {
-                    Text("Excluir", color = LiquidColors.crimson, fontWeight = FontWeight.Bold)
+    pendingSeriesUpdate?.let { updatedTx ->
+        SeriesScopeChoiceDialog(
+            title = "Como deseja aplicar a alteração?",
+            message = "Este lançamento faz parte de uma série (${updatedTx.recurrenceMode.title.lowercase()}). Escolha onde aplicar o novo valor de ${AppFormatters.currency(updatedTx.cleanAmount)} e as demais alterações:",
+            options = listOf(
+                SeriesEditScope.ALL_IN_SERIES.title to LiquidColors.primaryBlue,
+                SeriesEditScope.ONLY_THIS.title to LiquidColors.primaryBlue,
+                SeriesEditScope.THIS_AND_FUTURE.title to LiquidColors.primaryBlue
+            ),
+            onSelect = { index ->
+                val chosenScope = when (index) {
+                    0 -> SeriesEditScope.ALL_IN_SERIES
+                    1 -> SeriesEditScope.ONLY_THIS
+                    else -> SeriesEditScope.THIS_AND_FUTURE
                 }
+                store.updateTransaction(updatedTx, chosenScope)
+                pendingSeriesUpdate = null
+                onDismiss()
             },
-            dismissButton = {
-                TextButton(onClick = { showDeleteConfirm = false }) {
-                    Text("Cancelar", color = LiquidColors.textSecondary)
-                }
-            }
+            onDismiss = { pendingSeriesUpdate = null }
         )
     }
+
+    if (showDeleteConfirm && editingTransaction != null) {
+        if (editingTransaction.isPartOfSeries) {
+            SeriesScopeChoiceDialog(
+                title = "Como deseja remover este lançamento?",
+                message = "O lançamento \"${editingTransaction.name}\" (${AppFormatters.currency(store.effectiveTransactionAmount(editingTransaction))}) faz parte de uma série (${editingTransaction.recurrenceMode.title.lowercase()}). Escolha como deseja excluir:",
+                options = listOf(
+                    SeriesDeleteScope.ALL_IN_SERIES.title to LiquidColors.crimson,
+                    SeriesDeleteScope.ONLY_THIS.title to LiquidColors.crimson,
+                    SeriesDeleteScope.THIS_AND_PENDING.title to LiquidColors.crimson
+                ),
+                onSelect = { index ->
+                    val chosenScope = when (index) {
+                        0 -> SeriesDeleteScope.ALL_IN_SERIES
+                        1 -> SeriesDeleteScope.ONLY_THIS
+                        else -> SeriesDeleteScope.THIS_AND_PENDING
+                    }
+                    store.deleteTransaction(editingTransaction.id, chosenScope)
+                    showDeleteConfirm = false
+                    onDismiss()
+                },
+                onDismiss = { showDeleteConfirm = false }
+            )
+        } else {
+            AlertDialog(
+                onDismissRequest = { showDeleteConfirm = false },
+                containerColor = Color(0xFF161B26),
+                title = { Text("Excluir Transação?", color = LiquidColors.textPrimary) },
+                text = { Text("Deseja realmente excluir \"${editingTransaction.name}\"?", color = LiquidColors.textSecondary) },
+                confirmButton = {
+                    TextButton(onClick = {
+                        store.deleteTransaction(editingTransaction.id, SeriesDeleteScope.ONLY_THIS)
+                        showDeleteConfirm = false
+                        onDismiss()
+                    }) {
+                        Text("Excluir", color = LiquidColors.crimson, fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showDeleteConfirm = false }) {
+                        Text("Cancelar", color = LiquidColors.textSecondary)
+                    }
+                }
+            )
+        }
+    }
+}
+
+@Composable
+internal fun SeriesScopeChoiceDialog(
+    title: String,
+    message: String,
+    options: List<Pair<String, Color>>,
+    onSelect: (Int) -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Color(0xFF161B26),
+        title = { Text(title, color = LiquidColors.textPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(message, color = LiquidColors.textSecondary, fontSize = 13.5.sp)
+                Spacer(Modifier.height(2.dp))
+                options.forEachIndexed { idx, (label, tint) ->
+                    OutlinedButton(
+                        onClick = { onSelect(idx) },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, tint.copy(alpha = 0.45f)),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = tint.copy(alpha = 0.12f),
+                            contentColor = tint
+                        )
+                    ) {
+                        Text(label, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancelar", color = LiquidColors.textSecondary)
+            }
+        }
+    )
 }

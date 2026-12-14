@@ -1262,4 +1262,108 @@ class FinSenseTests {
         assertEquals(140.0, env.realizedAmount, 0.01)
         assertEquals(832.0, store.totalConsolidatedPatrimonyNow, 0.01)
     }
+
+    @Test
+    fun testSeriesEditAndDeleteScopesForInstallmentsAndRecurring() {
+        val store = newStore()
+        val acc = store.createAccount("Conta Série", initialBalance = 5000.0)
+        val catId = store.categories.value.first { it.type == TransactionType.EXPENSE }.id
+        val card = store.addCreditCard("Cartão Série", 5000.0, closingDay = 25, bestPurchaseDay = 26, dueDay = 5, defaultPaymentAccountId = acc.id)
+        val jan10 = makeDateMillis(2026, 1, 10)
+
+        // 1. Série parcelada em conta (4x)
+        val bankSeriesId = UUID.randomUUID()
+        val baseLd = store.localDate(jan10)
+        val bankTxs = (1..4).map { idx ->
+            val dMillis = baseLd.plusMonths((idx - 1).toLong()).atTime(12, 0).atZone(zone).toInstant().toEpochMilli()
+            store.createTransaction(
+                name = "Curso Android ($idx/4)",
+                amount = 100.0,
+                date = dMillis,
+                type = TransactionType.EXPENSE,
+                isPaid = idx == 1,
+                categoryId = catId,
+                accountId = acc.id,
+                recurrenceMode = TransactionRecurrenceMode.INSTALLMENT,
+                installmentIndex = idx,
+                installmentTotal = 4,
+                seriesGroupId = bankSeriesId
+            )
+        }
+
+        // Editar parcela 2 com THIS_AND_FUTURE (altera 2, 3 e 4; mantém 1 intacta)
+        val editP2 = bankTxs[1].copy(name = "Curso Kotlin (2/4)", amount = 150.0)
+        store.updateTransaction(editP2, scope = SeriesEditScope.THIS_AND_FUTURE, referenceNowMillis = jan10)
+
+        val afterFuture = store.transactions.value
+            .filter { it.seriesGroupId == bankSeriesId }
+            .sortedBy { it.installmentIndex ?: 0 }
+        assertEquals(4, afterFuture.size)
+        assertEquals("Curso Android (1/4)", afterFuture[0].name)
+        assertEquals(100.0, afterFuture[0].amount, 0.01)
+        assertEquals("Curso Kotlin (2/4)", afterFuture[1].name)
+        assertEquals("Curso Kotlin (3/4)", afterFuture[2].name)
+        assertEquals("Curso Kotlin (4/4)", afterFuture[3].name)
+        assertEquals(150.0, afterFuture[1].amount, 0.01)
+        assertEquals(150.0, afterFuture[2].amount, 0.01)
+        assertEquals(150.0, afterFuture[3].amount, 0.01)
+
+        // Editar parcela 1 com ONLY_THIS não altera irmãs
+        store.updateTransaction(afterFuture[0].copy(amount = 120.0), scope = SeriesEditScope.ONLY_THIS, referenceNowMillis = jan10)
+        assertEquals(120.0, store.transactions.value.first { it.id == bankTxs[0].id }.amount, 0.01)
+        assertEquals(150.0, store.transactions.value.first { it.id == bankTxs[1].id }.amount, 0.01)
+
+        // Editar parcela 1 com ALL_IN_SERIES altera todas preservando sufixo (i/4)
+        val editAll = store.transactions.value.first { it.id == bankTxs[0].id }.copy(name = "Curso Completo (1/4)", amount = 200.0)
+        store.updateTransaction(editAll, scope = SeriesEditScope.ALL_IN_SERIES, referenceNowMillis = jan10)
+        for (idx in 1..4) {
+            val item = store.transactions.value.first { it.seriesGroupId == bankSeriesId && it.installmentIndex == idx }
+            assertEquals("Curso Completo ($idx/4)", item.name)
+            assertEquals(200.0, item.amount, 0.01)
+        }
+
+        // 2. Recorrente: remover THIS_AND_PENDING a partir da 2ª ocorrência mantém a 1ª paga e cancela materialização futura
+        val recFirst = store.createTransaction(
+            name = "Academia",
+            amount = 99.0,
+            date = jan10,
+            type = TransactionType.EXPENSE,
+            isPaid = true,
+            categoryId = catId,
+            accountId = acc.id,
+            recurrenceMode = TransactionRecurrenceMode.RECURRING
+        )
+        val recSeriesId = recFirst.seriesGroupId!!
+        store.ensureRecurringTransactionsMaterialized(makeDateMillis(2026, 6, 30))
+        val recItems = store.transactions.value
+            .filter { it.seriesGroupId == recSeriesId }
+            .sortedBy { it.date }
+        assertTrue(recItems.size >= 3)
+
+        store.deleteTransaction(recItems[1].id, scope = SeriesDeleteScope.THIS_AND_PENDING)
+        val remainingRec = store.transactions.value.filter { it.seriesGroupId == recSeriesId }
+        assertEquals(1, remainingRec.size)
+        assertEquals(recFirst.id, remainingRec.first().id)
+        assertEquals(true, remainingRec.first().isCanceledRecurringSeries)
+
+        store.ensureRecurringTransactionsMaterialized(makeDateMillis(2026, 12, 31))
+        assertEquals(1, store.transactions.value.filter { it.seriesGroupId == recSeriesId }.size)
+
+        // 3. Cartão parcelado: editar todas e excluir todas atualiza limite
+        val cardInstallments = store.createCreditCardInstallments(
+            name = "Fone Bluetooth",
+            totalAmount = 300.0,
+            purchaseDateMillis = jan10,
+            categoryId = catId,
+            cardId = card.id,
+            installmentsCount = 3
+        )
+        val cardFirst = cardInstallments[0]
+        store.updateTransaction(cardFirst.copy(name = "Headset Pro (1/3)", amount = 120.0), scope = SeriesEditScope.ALL_IN_SERIES, referenceNowMillis = jan10)
+        assertEquals(360.0, store.usedLimit(card.id), 0.01)
+
+        store.deleteTransaction(cardInstallments[1].id, scope = SeriesDeleteScope.ALL_IN_SERIES)
+        assertTrue(store.transactions.value.none { it.seriesGroupId == cardFirst.seriesGroupId })
+        assertEquals(0.0, store.usedLimit(card.id), 0.01)
+    }
 }

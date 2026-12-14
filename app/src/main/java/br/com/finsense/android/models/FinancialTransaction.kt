@@ -91,6 +91,18 @@ enum class TransactionOrigin(val rawValue: String) {
     }
 }
 
+enum class SeriesEditScope(val title: String) {
+    ONLY_THIS("Somente nesta transação"),
+    THIS_AND_FUTURE("Da transação atual e todas no futuro"),
+    ALL_IN_SERIES("Alterar em todas as parcelas / ocorrências")
+}
+
+enum class SeriesDeleteScope(val title: String) {
+    ALL_IN_SERIES("Remover todas"),
+    ONLY_THIS("Remover somente esta"),
+    THIS_AND_PENDING("Remover esta e as pendentes")
+}
+
 data class FinancialTransaction(
     val id: UUID = UUID.randomUUID(),
     val name: String,
