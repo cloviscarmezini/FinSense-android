@@ -252,6 +252,7 @@ data class SyncDeltasContainerDTO(
 
 data class SyncPushPullResponse(
     val latestRevision: Long,
+    val hasMore: Boolean? = null,
     val appliedMutationIds: List<UUID> = emptyList(),
     val serverChanges: List<SyncMutationDTO>? = null,
     val deltas: SyncDeltasContainerDTO? = null,
@@ -291,8 +292,10 @@ data class SyncPushPullResponse(
                 }
             }
             val deltasObj = obj.optJSONObject("deltas")?.let { SyncDeltasContainerDTO.fromJson(it) }
+            val hasMore = if (obj.has("has_more")) obj.optBoolean("has_more", false) else null
             return SyncPushPullResponse(
                 latestRevision = rev,
+                hasMore = hasMore,
                 appliedMutationIds = ackIds,
                 serverChanges = serverChanges,
                 deltas = deltasObj,

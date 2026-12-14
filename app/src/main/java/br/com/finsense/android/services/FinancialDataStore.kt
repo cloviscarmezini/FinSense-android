@@ -1284,16 +1284,28 @@ class FinancialDataStore(
         }
     }
 
+    private fun deterministicRecurringUUID(seriesGroupId: UUID, occurrenceIndex: Int, suffix: String = "main"): UUID {
+        val seed = "finsense-recurring:${seriesGroupId.toString().lowercase()}:$occurrenceIndex:$suffix"
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(seed.toByteArray(Charsets.UTF_8))
+        digest[6] = ((digest[6].toInt() and 0x0F) or 0x50).toByte()
+        digest[8] = ((digest[8].toInt() and 0x3F) or 0x80).toByte()
+        var msb = 0L
+        var lsb = 0L
+        for (i in 0 until 8) msb = (msb shl 8) or (digest[i].toLong() and 0xff)
+        for (i in 8 until 16) lsb = (lsb shl 8) or (digest[i].toLong() and 0xff)
+        return UUID(msb, lsb)
+    }
+
     fun ensureRecurringTransactionsMaterialized(upToMillis: Long) {
-        val seeds = _transactions.value.filter {
-            it.recurrenceMode == TransactionRecurrenceMode.RECURRING && it.isCanceledRecurringSeries != true
-        }
-        if (seeds.isEmpty()) return
-        val bySeries = seeds.groupBy { it.seriesGroupId ?: it.id }
+        val bySeries = _transactions.value
+            .filter { it.recurrenceMode == TransactionRecurrenceMode.RECURRING }
+            .groupBy { it.seriesGroupId ?: it.id }
+        val existingIds = _transactions.value.map { it.id }.toSet()
         val newTxs = mutableListOf<FinancialTransaction>()
         val targetDay = localDate(upToMillis)
 
         for ((seriesId, group) in bySeries) {
+            if (group.any { it.isCanceledRecurringSeries == true }) continue
             val anchor = group.minByOrNull { it.date } ?: continue
             val freq = anchor.recurrenceFrequency ?: RecurrenceFrequency.MONTHLY
             val existingMonthKeys = group.map { yearMonthKey(it.date) }.toSet()
@@ -1303,9 +1315,10 @@ class FinancialDataStore(
                 val occDay = localDate(occMillis)
                 if (occDay.isAfter(targetDay)) break
                 val ym = occDay.year * 100 + occDay.monthValue
-                if (ym !in existingMonthKeys) {
+                val occId = deterministicRecurringUUID(seriesId, idx)
+                if (ym !in existingMonthKeys && occId !in existingIds) {
                     val created = anchor.copy(
-                        id = UUID.randomUUID(),
+                        id = occId,
                         date = occMillis,
                         isPaid = false,
                         seriesGroupId = seriesId,

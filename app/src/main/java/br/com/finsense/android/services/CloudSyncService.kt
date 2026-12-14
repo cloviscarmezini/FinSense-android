@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.Executors
 
@@ -101,9 +102,12 @@ class CloudSyncService(
         get() = isEnabled && (authService?.isAuthenticated?.value == true)
 
     private val outboxQueue = mutableListOf<LocalSyncMutation>()
+    private val fingerprintsFile = File(outboxFile.parentFile, "sync_fingerprints.json")
+    private val lastSyncedFingerprints = mutableMapOf<String, String>()
     private var lastStatusETag: String? = null
 
     init {
+        loadFingerprints()
         loadOutboxQueue()
         evaluateInitialStatus()
     }
@@ -162,8 +166,87 @@ class CloudSyncService(
         lastStatusETag = null
         outboxQueue.clear()
         saveOutboxQueue()
+        lastSyncedFingerprints.clear()
+        saveFingerprints()
         _pendingMutationsCount.value = 0
         evaluateInitialStatus()
+    }
+
+    private fun fingerprintKey(entityName: String, entityId: UUID): String =
+        "$entityName:${entityId.toString().lowercase()}"
+
+    private fun canonicalPayloadFingerprint(payloadJson: String): String? {
+        return runCatching {
+            val obj = JSONObject(payloadJson)
+            obj.remove("updated_at")
+            obj.remove("updatedAt")
+            obj.remove("created_at")
+            obj.remove("createdAt")
+            val keysToRemove = mutableListOf<String>()
+            val it = obj.keys()
+            while (it.hasNext()) {
+                val k = it.next()
+                if (obj.isNull(k)) keysToRemove.add(k)
+            }
+            keysToRemove.forEach { obj.remove(it) }
+
+            val sorted = JSONObject()
+            obj.keys().asSequence().sorted().forEach { k ->
+                sorted.put(k, obj.get(k))
+            }
+            val digest = MessageDigest.getInstance("SHA-256").digest(sorted.toString().toByteArray(Charsets.UTF_8))
+            digest.joinToString("") { b -> "%02x".format(b) }
+        }.getOrNull()
+    }
+
+    private fun loadFingerprints() {
+        if (!fingerprintsFile.exists()) return
+        runCatching {
+            val obj = JSONObject(fingerprintsFile.readText(Charsets.UTF_8))
+            lastSyncedFingerprints.clear()
+            obj.keys().forEach { k ->
+                lastSyncedFingerprints[k] = obj.optString(k)
+            }
+        }
+    }
+
+    private fun saveFingerprints() {
+        val snapshot = lastSyncedFingerprints.toMap()
+        outboxExecutor.execute {
+            runCatching {
+                fingerprintsFile.parentFile?.mkdirs()
+                val obj = JSONObject()
+                snapshot.forEach { (k, v) -> obj.put(k, v) }
+                fingerprintsFile.writeText(obj.toString(), Charsets.UTF_8)
+            }
+        }
+    }
+
+    private fun entityDependencyPriority(entityName: String, operation: SyncOperation): Int {
+        if (operation == SyncOperation.DELETE) {
+            return when (entityName) {
+                "financial_transactions", "amortization_plans", "reconciliation_rules", "asset_items" -> 1
+                "credit_card_invoices", "category_provisions", "category_quota_rules", "sinking_funds" -> 2
+                "credit_cards", "credit_contracts", "investment_items", "debt_items" -> 3
+                else -> 4
+            }
+        }
+        return when (entityName) {
+            "financial_profiles" -> 0
+            "bank_accounts", "categories" -> 1
+            "credit_cards" -> 2
+            "credit_contracts", "investment_items", "debt_items" -> 3
+            "credit_card_invoices", "amortization_plans", "category_provisions", "category_quota_rules", "sinking_funds" -> 4
+            "financial_transactions" -> 6
+            else -> 5
+        }
+    }
+
+    private fun sortOutboxByDependency() {
+        outboxQueue.sortWith(
+            compareBy<LocalSyncMutation> { entityDependencyPriority(it.entityName, it.operation) }
+                .thenBy { it.updatedAt }
+        )
     }
 
     suspend fun resetCloudData(targets: List<String>? = null) {
@@ -188,9 +271,35 @@ class CloudSyncService(
         payloadJsonObj: JSONObject? = null
     ) {
         if (!isEnabled) return
+        val key = fingerprintKey(entityName, entityId)
+
+        if (operation == SyncOperation.DELETE) {
+            if (lastSyncedFingerprints[key] == null &&
+                outboxQueue.any { it.entityName == entityName && it.entityId == entityId }
+            ) {
+                outboxQueue.removeAll { it.entityName == entityName && it.entityId == entityId }
+                saveOutboxQueue()
+                _pendingMutationsCount.value = outboxQueue.size
+                evaluateInitialStatus()
+                return
+            }
+        }
+
         val payloadStr = if (operation != SyncOperation.DELETE && payloadJsonObj != null) {
             JsonUtils.toSnakeCaseJson(payloadJsonObj).toString()
         } else null
+
+        if (operation != SyncOperation.DELETE && payloadStr != null) {
+            val newFP = canonicalPayloadFingerprint(payloadStr)
+            val syncedFP = lastSyncedFingerprints[key]
+            if (newFP != null && syncedFP != null && newFP == syncedFP) {
+                outboxQueue.removeAll { it.entityName == entityName && it.entityId == entityId }
+                saveOutboxQueue()
+                _pendingMutationsCount.value = outboxQueue.size
+                evaluateInitialStatus()
+                return
+            }
+        }
 
         val mutation = LocalSyncMutation(
             id = UUID.randomUUID(),
@@ -246,6 +355,7 @@ class CloudSyncService(
                 targetStore.investments.value.isEmpty() &&
                 targetStore.debts.value.isEmpty()
             val effectiveSince = if (isLocalEmpty) 0L else lastServerRevision.toLong()
+            sortOutboxByDependency()
             val batch = outboxQueue.take(currentBatchSize)
             val prevCount = outboxQueue.size
 
@@ -280,6 +390,18 @@ class CloudSyncService(
                     }
                 )
                 val ackSet = response.acknowledgedMutationIds.toSet()
+                for (mut in batch) {
+                    if (mut.id !in ackSet) continue
+                    val key = fingerprintKey(mut.entityName, mut.entityId)
+                    if (mut.operation == SyncOperation.DELETE) {
+                        lastSyncedFingerprints.remove(key)
+                    } else if (mut.payloadJSON != null) {
+                        canonicalPayloadFingerprint(mut.payloadJSON)?.let { fp ->
+                            lastSyncedFingerprints[key] = fp
+                        }
+                    }
+                }
+                saveFingerprints()
                 outboxQueue.removeAll { it.id in ackSet }
                 saveOutboxQueue()
                 _pendingMutationsCount.value = outboxQueue.size
@@ -304,10 +426,11 @@ class CloudSyncService(
                 _remoteLatestRevision.value = response.latestRevision
                 lastStatusETag = null
 
-                if (outboxQueue.isEmpty()) {
+                val hasMore = response.hasMore == true
+                if (outboxQueue.isEmpty() && !hasMore) {
                     _syncStatus.value = SyncStatus.Synced(now)
                     break
-                } else if (outboxQueue.size < prevCount) {
+                } else if (outboxQueue.size < prevCount || hasMore) {
                     continue
                 } else {
                     break
