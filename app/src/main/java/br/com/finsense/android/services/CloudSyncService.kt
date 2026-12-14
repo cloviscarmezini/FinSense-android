@@ -274,9 +274,8 @@ class CloudSyncService(
         val key = fingerprintKey(entityName, entityId)
 
         if (operation == SyncOperation.DELETE) {
-            if (lastSyncedFingerprints[key] == null &&
-                outboxQueue.any { it.entityName == entityName && it.entityId == entityId }
-            ) {
+            val existing = outboxQueue.firstOrNull { it.entityName == entityName && it.entityId == entityId }
+            if (existing != null && existing.isLocalOnlyCreation) {
                 outboxQueue.removeAll { it.entityName == entityName && it.entityId == entityId }
                 saveOutboxQueue()
                 _pendingMutationsCount.value = outboxQueue.size
@@ -301,13 +300,17 @@ class CloudSyncService(
             }
         }
 
+        val existingLocalOnly = outboxQueue.firstOrNull { it.entityName == entityName && it.entityId == entityId }?.isLocalOnlyCreation == true
+        val isLocalOnly = operation != SyncOperation.DELETE && (operation == SyncOperation.INSERT || existingLocalOnly)
+
         val mutation = LocalSyncMutation(
             id = UUID.randomUUID(),
             entityName = entityName,
             entityId = entityId,
             operation = operation,
             updatedAt = System.currentTimeMillis(),
-            payloadJSON = payloadStr
+            payloadJSON = payloadStr,
+            isLocalOnlyCreation = isLocalOnly
         )
         enqueueMutation(mutation)
         saveOutboxQueue()
@@ -408,6 +411,7 @@ class CloudSyncService(
 
                 response.deltas?.let { applyDeltasToStore(it, response.tombstones.orEmpty(), targetStore) }
                 response.serverChanges?.takeIf { it.isNotEmpty() }?.let { applyServerChanges(it, targetStore) }
+                reconcileCanceledRecurringSeries(targetStore)
 
                 val serverEmpty = response.latestRevision == 0L && response.serverChanges.isNullOrEmpty() && (response.deltas == null || response.deltas.isEmpty)
                 val hasLocalData = targetStore.transactions.value.isNotEmpty() || targetStore.accounts.value.isNotEmpty() ||
@@ -506,6 +510,34 @@ class CloudSyncService(
         }
         targetStore.transactions.value.forEach { tx ->
             recordLocalMutation("financial_transactions", tx.id, SyncOperation.UPSERT, tx.toJson(false))
+        }
+    }
+
+    private fun reconcileCanceledRecurringSeries(store: FinancialDataStore) {
+        val txs = store.transactions.value
+        val canceledByGroup = txs.filter { it.seriesGroupId != null && it.isCanceledRecurringSeries == true }
+            .groupBy { it.seriesGroupId!! }
+        if (canceledByGroup.isEmpty()) return
+
+        val maxCanceledDateByGroup = canceledByGroup.mapValues { (_, items) -> items.maxOf { it.date } }
+        var changed = false
+        val filtered = txs.filterNot { tx ->
+            val groupId = tx.seriesGroupId ?: return@filterNot false
+            val maxDate = maxCanceledDateByGroup[groupId] ?: return@filterNot false
+            val remove = !tx.isPaid && tx.isCanceledRecurringSeries != true && tx.date > maxDate
+            if (remove) changed = true
+            remove
+        }.map { tx ->
+            val groupId = tx.seriesGroupId
+            if (groupId != null && maxCanceledDateByGroup.containsKey(groupId) && tx.isCanceledRecurringSeries != true) {
+                changed = true
+                tx.copy(isCanceledRecurringSeries = true)
+            } else {
+                tx
+            }
+        }
+        if (changed) {
+            store.replaceTransactionsFromSync(filtered)
         }
     }
 

@@ -67,7 +67,8 @@ data class LocalSyncMutation(
     val entityId: UUID,
     val operation: SyncOperation,
     val updatedAt: Long = System.currentTimeMillis(),
-    val payloadJSON: String? = null
+    val payloadJSON: String? = null,
+    val isLocalOnlyCreation: Boolean = false
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id.toString())
@@ -76,6 +77,7 @@ data class LocalSyncMutation(
         put("operation", operation.rawValue)
         put("updatedAt", formatIsoUtc(updatedAt))
         putIfNotNull("payloadJSON", payloadJSON)
+        if (isLocalOnlyCreation) put("isLocalOnlyCreation", true)
     }
 
     companion object {
@@ -85,7 +87,8 @@ data class LocalSyncMutation(
             entityId = obj.optUuidDual("entityId", "entity_id") ?: UUID.randomUUID(),
             operation = SyncOperation.fromRaw(obj.optStringDual("operation", "operation")),
             updatedAt = obj.optDateMillisDual("updatedAt", "updated_at") ?: System.currentTimeMillis(),
-            payloadJSON = obj.optStringDual("payloadJSON", "payload_json")
+            payloadJSON = obj.optStringDual("payloadJSON", "payload_json"),
+            isLocalOnlyCreation = obj.optBoolean("isLocalOnlyCreation", false)
         )
     }
 }

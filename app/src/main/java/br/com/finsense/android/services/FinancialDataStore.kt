@@ -314,6 +314,12 @@ class FinancialDataStore(
         saveToDisk()
     }
 
+    fun replaceTransactionsFromSync(transactions: List<FinancialTransaction>) {
+        _transactions.value = transactions
+        invalidateComputedCaches()
+        saveToDisk()
+    }
+
     fun resetAllData() {
         _profiles.value = emptyList()
         _accounts.value = emptyList()
