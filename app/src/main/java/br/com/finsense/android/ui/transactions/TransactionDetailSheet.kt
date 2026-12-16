@@ -42,7 +42,10 @@ fun TransactionDetailSheet(
     val activeProfileId by store.activeProfileId.collectAsState()
     val allAccounts by store.accounts.collectAsState()
     val accounts = remember(allAccounts, profiles, activeProfileId) { store.activeAccounts }
-    val cards by store.creditCards.collectAsState()
+    val allCards by store.creditCards.collectAsState()
+    val cards = remember(allCards, editingTransaction) {
+        if (editingTransaction == null) allCards.filter { !it.isArchived } else allCards
+    }
     val categories by store.categories.collectAsState()
 
     var name by remember { mutableStateOf(editingTransaction?.name ?: "") }

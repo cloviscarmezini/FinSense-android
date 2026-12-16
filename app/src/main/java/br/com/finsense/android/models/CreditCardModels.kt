@@ -41,6 +41,8 @@ data class CreditCard(
     val iconSymbol: String = "creditcard.fill",
     val colorHex: String = "#820AD1",
     val lastFourDigits: String = "",
+    val isArchived: Boolean = false,
+    val archivedAt: Long? = null,
     val createdAt: Long = System.currentTimeMillis()
 ) {
     val cleanTotalLimit: Double get() = max(0.0, totalLimit)
@@ -63,6 +65,8 @@ data class CreditCard(
             put("iconSymbol", iconSymbol)
             put("colorHex", colorHex)
             put("lastFourDigits", lastFourDigits)
+            put("isArchived", isArchived)
+            archivedAt?.let { put("archivedAt", formatIsoUtc(it)) }
             put("createdAt", formatIsoUtc(createdAt))
         }
         return if (snakeCase) JsonUtils.toSnakeCaseJson(obj) as JSONObject else obj
@@ -86,6 +90,8 @@ data class CreditCard(
                 iconSymbol = obj.optStringDual("iconSymbol", "icon_symbol") ?: "creditcard.fill",
                 colorHex = obj.optStringDual("colorHex", "color_hex") ?: "#820AD1",
                 lastFourDigits = obj.optStringDual("lastFourDigits", "last_four_digits") ?: "",
+                isArchived = obj.optBooleanDual("isArchived", "is_archived") ?: false,
+                archivedAt = obj.optDateMillisDual("archivedAt", "archived_at"),
                 createdAt = obj.optDateMillisDual("createdAt", "created_at") ?: System.currentTimeMillis()
             )
         }

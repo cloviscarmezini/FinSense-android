@@ -226,6 +226,7 @@ fun AccountsManagerScreen(
                         }
                     }
                 }
+                }
             }
         }
     }
@@ -355,8 +356,13 @@ fun CreditCardsManagerScreen(
     val invoices by store.creditCardInvoices.collectAsState()
     val transactions by store.transactions.collectAsState()
 
-    var selectedCardId by remember(initialCardId, cards) {
-        mutableStateOf(initialCardId?.takeIf { id -> cards.any { it.id == id } } ?: cards.firstOrNull()?.id)
+    var selectedTabIndex by remember { mutableIntStateOf(0) } // 0 = Ativos, 1 = Arquivados
+    val activeCards = remember(cards) { cards.filter { !it.isArchived } }
+    val archivedCards = remember(cards) { cards.filter { it.isArchived } }
+    val displayedCards = if (selectedTabIndex == 0) activeCards else archivedCards
+
+    var selectedCardId by remember(initialCardId, displayedCards) {
+        mutableStateOf(initialCardId?.takeIf { id -> displayedCards.any { it.id == id } } ?: displayedCards.firstOrNull()?.id)
     }
     var selectedYmKey by remember(initialInvoiceKey) { mutableStateOf(initialInvoiceKey) }
     var showAddCardSheet by remember { mutableStateOf(false) }
@@ -366,9 +372,10 @@ fun CreditCardsManagerScreen(
     var advancingTx by remember { mutableStateOf<FinancialTransaction?>(null) }
     var confirmDeleteTx by remember { mutableStateOf<FinancialTransaction?>(null) }
     var payInvoiceSummary by remember { mutableStateOf<CreditCardInvoiceSummary?>(null) }
+    var confirmArchiveCard by remember { mutableStateOf<CreditCard?>(null) }
     var confirmDeleteCard by remember { mutableStateOf<CreditCard?>(null) }
 
-    val selectedCard = cards.firstOrNull { it.id == selectedCardId } ?: cards.firstOrNull()
+    val selectedCard = displayedCards.firstOrNull { it.id == selectedCardId } ?: displayedCards.firstOrNull()
     val relevantSummaries = remember(selectedCard, invoices, transactions) {
         selectedCard?.let { store.relevantInvoiceSummaries(it.id) } ?: emptyList()
     }
@@ -409,15 +416,71 @@ fun CreditCardsManagerScreen(
                     }
                 }
             }
-        } else if (selectedCard != null) {
+        } else {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 item {
+                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                        SegmentedButton(
+                            selected = selectedTabIndex == 0,
+                            onClick = {
+                                selectedTabIndex = 0
+                                selectedCardId = activeCards.firstOrNull()?.id
+                                selectedYmKey = null
+                            },
+                            shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2)
+                        ) { Text("Ativos (${activeCards.size})", fontSize = 12.5.sp) }
+                        SegmentedButton(
+                            selected = selectedTabIndex == 1,
+                            onClick = {
+                                selectedTabIndex = 1
+                                selectedCardId = archivedCards.firstOrNull()?.id
+                                selectedYmKey = null
+                            },
+                            shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2)
+                        ) {
+                            Text(
+                                if (archivedCards.isNotEmpty()) "Arquivados (${archivedCards.size})" else "Arquivados",
+                                fontSize = 12.5.sp
+                            )
+                        }
+                    }
+                }
+
+                if (displayedCards.isEmpty()) {
+                    item {
+                        LiquidGlassCard(cornerRadius = 18.dp, padding = 20.dp) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                                Icon(
+                                    if (selectedTabIndex == 1) Icons.Rounded.Archive else Icons.Rounded.CreditCard,
+                                    contentDescription = null,
+                                    tint = LiquidColors.textSecondary,
+                                    modifier = Modifier.size(30.dp)
+                                )
+                                Text(
+                                    if (selectedTabIndex == 1) "Nenhum Cartão Arquivado" else "Nenhum Cartão Ativo",
+                                    color = LiquidColors.textPrimary,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 15.sp
+                                )
+                                Text(
+                                    if (selectedTabIndex == 1) "Cartões arquivados mantêm faturas e parcelas futuras até a quitação."
+                                    else "Todos os seus cartões estão arquivados.",
+                                    color = LiquidColors.textSecondary,
+                                    fontSize = 12.sp
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (selectedCard != null) {
+                item {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(cards, key = { it.id }) { card ->
+                        items(displayedCards, key = { it.id }) { card ->
                             val isSel = card.id == selectedCard.id
                             val avail = store.availableLimit(card.id)
                             Row(
@@ -455,8 +518,17 @@ fun CreditCardsManagerScreen(
                                     Text("Fecha ${selectedCard.cleanClosingDay} • Melhor compra ${selectedCard.cleanBestPurchaseDay} • Vence ${selectedCard.cleanDueDay}", color = LiquidColors.textSecondary, fontSize = 11.sp)
                                     Text("Débito fatura: $payBankName", color = LiquidColors.textSecondary, fontSize = 11.sp)
                                 }
-                                IconButton(onClick = { editingCard = selectedCard; showAddCardSheet = true }) {
-                                    Icon(Icons.Rounded.Edit, contentDescription = "Editar", tint = LiquidColors.primaryBlue, modifier = Modifier.size(18.dp))
+                                if (selectedCard.isArchived) {
+                                    IconButton(onClick = { store.unarchiveCreditCard(selectedCard.id) }) {
+                                        Icon(Icons.Rounded.Unarchive, contentDescription = "Desarquivar", tint = LiquidColors.emerald, modifier = Modifier.size(18.dp))
+                                    }
+                                } else {
+                                    IconButton(onClick = { editingCard = selectedCard; showAddCardSheet = true }) {
+                                        Icon(Icons.Rounded.Edit, contentDescription = "Editar", tint = LiquidColors.primaryBlue, modifier = Modifier.size(18.dp))
+                                    }
+                                    IconButton(onClick = { confirmArchiveCard = selectedCard }) {
+                                        Icon(Icons.Rounded.Archive, contentDescription = "Arquivar", tint = LiquidColors.amber, modifier = Modifier.size(18.dp))
+                                    }
                                 }
                                 IconButton(onClick = { confirmDeleteCard = selectedCard }) {
                                     Icon(Icons.Rounded.Delete, contentDescription = "Excluir", tint = LiquidColors.crimson, modifier = Modifier.size(18.dp))
@@ -485,15 +557,17 @@ fun CreditCardsManagerScreen(
                                 }
                             }
 
-                            Button(
-                                onClick = { showNewPurchaseForCard = selectedCard.id },
-                                modifier = Modifier.fillMaxWidth(),
-                                colors = ButtonDefaults.buttonColors(containerColor = LiquidColors.indigo),
-                                shape = RoundedCornerShape(12.dp)
-                            ) {
-                                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Lançar Compra neste Cartão", fontWeight = FontWeight.Bold)
+                            if (!selectedCard.isArchived) {
+                                Button(
+                                    onClick = { showNewPurchaseForCard = selectedCard.id },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    colors = ButtonDefaults.buttonColors(containerColor = LiquidColors.indigo),
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Lançar Compra neste Cartão", fontWeight = FontWeight.Bold)
+                                }
                             }
                         }
                     }
@@ -636,6 +710,7 @@ fun CreditCardsManagerScreen(
                         }
                     }
                 }
+                }
             }
         }
     }
@@ -730,12 +805,53 @@ fun CreditCardsManagerScreen(
     if (payInvoiceSummary != null && selectedCard != null) {
         PayCreditCardInvoiceDialog(store = store, card = selectedCard, summary = payInvoiceSummary!!, onDismiss = { payInvoiceSummary = null })
     }
+    confirmArchiveCard?.let { card ->
+        val openDebt = store.usedLimit(card.id)
+        AlertDialog(
+            onDismissRequest = { confirmArchiveCard = null },
+            containerColor = Color(0xFF161B26),
+            title = { Text("Arquivar Cartão?", color = LiquidColors.textPrimary) },
+            text = {
+                Text(
+                    if (openDebt > 0.01) "\"${card.name}\" será movido para Arquivados e bloqueado para novas compras. Saldo em aberto de ${AppFormatters.currency(openDebt)} continuará ativo nas faturas."
+                    else "\"${card.name}\" será movido para Arquivados e bloqueado para novas compras.",
+                    color = LiquidColors.textSecondary
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    store.archiveCreditCard(card.id)
+                    confirmArchiveCard = null
+                }) { Text("Arquivar", color = LiquidColors.amber, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmArchiveCard = null }) { Text("Cancelar") }
+            }
+        )
+    }
     confirmDeleteCard?.let { card ->
+        val (txCount, openDebt) = store.creditCardDeletionImpact(card.id)
         AlertDialog(
             onDismissRequest = { confirmDeleteCard = null },
             containerColor = Color(0xFF161B26),
-            title = { Text("Excluir Cartão?", color = LiquidColors.textPrimary) },
-            text = { Text("Remover \"${card.name}\" e suas compras vinculadas?", color = LiquidColors.textSecondary) },
+            title = { Text("Excluir Cartão Permanentemente?", color = LiquidColors.textPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Esta ação é irreversível: removerá \"${card.name}\", $txCount transação(ões) e ${AppFormatters.currency(openDebt)} em aberto, além de todas as faturas vinculadas.",
+                        color = LiquidColors.textSecondary
+                    )
+                    if (!card.isArchived) {
+                        OutlinedButton(
+                            onClick = {
+                                store.archiveCreditCard(card.id)
+                                confirmDeleteCard = null
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("Arquivar em vez de excluir") }
+                    }
+                }
+            },
             confirmButton = {
                 TextButton(onClick = {
                     store.deleteCreditCard(card.id)

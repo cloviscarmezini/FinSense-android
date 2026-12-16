@@ -588,6 +588,33 @@ class FinancialDataStore(
         cloudSyncService?.recordLocalMutation("credit_cards", id, SyncOperation.DELETE)
     }
 
+    fun archiveCreditCard(id: UUID) {
+        val list = _creditCards.value.toMutableList()
+        val idx = list.indexOfFirst { it.id == id }
+        if (idx < 0) return
+        val updated = list[idx].copy(isArchived = true, archivedAt = effectiveCurrentDateMillis)
+        list[idx] = updated
+        _creditCards.value = list
+        save()
+        cloudSyncService?.recordLocalMutation("credit_cards", id, SyncOperation.UPSERT, updated.toJson(false))
+    }
+
+    fun unarchiveCreditCard(id: UUID) {
+        val list = _creditCards.value.toMutableList()
+        val idx = list.indexOfFirst { it.id == id }
+        if (idx < 0) return
+        val updated = list[idx].copy(isArchived = false, archivedAt = null)
+        list[idx] = updated
+        _creditCards.value = list
+        save()
+        cloudSyncService?.recordLocalMutation("credit_cards", id, SyncOperation.UPSERT, updated.toJson(false))
+    }
+
+    fun creditCardDeletionImpact(id: UUID): Pair<Int, Double> {
+        val txCount = _transactions.value.count { it.creditCardId == id && !it.isCardInvoicePayment }
+        return txCount to usedLimit(id)
+    }
+
     fun usedLimit(cardId: UUID): Double {
         val paidKeys = _creditCardInvoices.value
             .filter { it.creditCardId == cardId && it.isPaid }
@@ -606,11 +633,12 @@ class FinancialDataStore(
 
     fun availableLimit(cardId: UUID): Double {
         val card = creditCard(cardId) ?: return 0.0
+        if (card.isArchived) return 0.0
         return max(0.0, card.cleanTotalLimit - usedLimit(cardId))
     }
 
     val totalCreditCardsAvailableLimit: Double
-        get() = _creditCards.value.sumOf { availableLimit(it.id) }
+        get() = _creditCards.value.filter { !it.isArchived }.sumOf { availableLimit(it.id) }
 
     fun currentInvoiceCycle(cardId: UUID, referenceMillis: Long = effectiveCurrentDateMillis): AllocatedInvoiceCycle? {
         val card = creditCard(cardId) ?: return null
